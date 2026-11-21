@@ -3,6 +3,7 @@ import { Activity, Download, LoaderCircle, Square } from 'lucide-react';
 import { rpc } from './api';
 import type { RecordData as Row } from './api';
 import { Button, Status } from './components';
+import WebsiteScanResults from './WebsiteScanResults';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'blocked']);
 const RUNNING = new Set(['starting', 'running', 'queued', 'cancelling']);
@@ -101,10 +102,11 @@ export default function TaskActivity({ taskId, onOpenTasks }: { taskId: string; 
     </div>
     {error && <p className="chat-task-error" role="alert">{error}</p>}
     {task?.error && <p className="chat-task-error" role="alert">{task.error}</p>}
-    {latest && <p className="chat-task-latest" role="status">{String(latest.text || latest.content || '').slice(0, 400)}</p>}
+    {latest && !task?.result?.outcome && <p className="chat-task-latest" role="status">{String(latest.text || latest.content || '').slice(0, 400)}</p>}
     {task?.workers && <div className="chat-task-workers">{Object.entries(task.workers).map(([name, worker]) => <span key={name}>{name}: <strong>{String((worker as Row).status || 'unknown').replaceAll('_', ' ')}</strong></span>)}</div>}
     {task?.approvals?.length > 0 && <p className="chat-task-latest">{task?.approvals.length} request(s) need your review.</p>}
-    {summary && <div className="chat-task-summary"><strong>Recorded outcome</strong><p>{typeof summary === 'string' ? summary : JSON.stringify(summary, null, 2)}</p></div>}
+    {summary && !task?.result?.outcome && <div className="chat-task-summary"><strong>Recorded outcome</strong><p>{typeof summary === 'string' ? summary : JSON.stringify(summary, null, 2)}</p></div>}
+    {task?.result?.discovery_enabled && <WebsiteScanResults result={task.result}/>}
     <div className="chat-task-actions">
       <Button onClick={onOpenTasks}>{task?.approvals?.length ? 'Review requests' : 'All saved tasks'}</Button>
       {task && <Button icon={Download} disabled={!!busy} onClick={() => void exportTask()}>{busy === 'export' ? 'Saving…' : 'Save report'}</Button>}

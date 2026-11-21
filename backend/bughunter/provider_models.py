@@ -1,19 +1,21 @@
 """Read-only model discovery. Never makes an inference request or saves drafts."""
 from __future__ import annotations
-import re
-import time
+
 import json
+import re
 import shutil
 import subprocess
 import tempfile
+import time
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 import httpx
 import keyring
 
-from .providers import PROVIDERS, LOCAL_PROVIDERS, is_local_network_host, claude_status
 from .codex_subscription import connection_status
 from .model_effort import decorate
+from .providers import LOCAL_PROVIDERS, PROVIDERS, claude_status, is_local_network_host
 
 DEFAULT_URLS = {'openai': 'https://api.openai.com/v1', 'anthropic': 'https://api.anthropic.com',
                 'deepseek': 'https://api.deepseek.com', 'ollama': 'http://127.0.0.1:11434',
@@ -33,7 +35,7 @@ def claude_catalog():
     with tempfile.TemporaryDirectory(prefix='bh-model-catalog-') as workspace:
         try:
             result=subprocess.run(args,input=json.dumps(request)+'\n',text=True,capture_output=True,
-                                  cwd=workspace,env=subscription_env(),timeout=15)
+                                  cwd=workspace,env=subscription_env(),timeout=15,check=False)
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise ValueError('Claude model discovery could not finish. Check the CLI connection and refresh models.') from exc
     if result.returncode or len(result.stdout)>2_000_000:
@@ -56,11 +58,6 @@ def claude_catalog():
             if alias and alias not in option['aliases']:option['aliases'].append(alias)
             if alias=='default':option['default']=True
     if not models:raise ValueError('Claude did not return versioned models. Update Claude Code and refresh models.')
-    # Initialize reports recommendations, not every version accepted by /model.
-    # Merge documented public versions without claiming account inference access.
-    from .claude_models import catalog
-    for option in catalog():
-        models.setdefault(option['id'],option)
     return list(models.values())
 
 
@@ -78,12 +75,18 @@ class ProviderModels:
         if cached and not refresh and time.monotonic() - cached[0] < 60:
             return cached[1]
         result = self._discover(provider, base)
-        result={**result,'models':[decorate(provider,model) for model in result.get('models',[])]}
-        self.cache[cache_key] = (time.monotonic(), result)
+        result={**result,'models':[decorate(provider,model) for model in result.get('models',[])],
+                'checked_at':datetime.now(UTC).isoformat(),'stale':False}
         if result.get('ok'):
+            result['fetched_at']=result['checked_at']
             catalogs = self.store.setting('provider_model_catalogs', {})
             catalogs[provider] = {**result, 'api_base_url': base}
             self.store.set_setting('provider_model_catalogs', catalogs)
+        else:
+            previous=self.store.setting('provider_model_catalogs', {}).get(provider,{})
+            if previous.get('api_base_url')==base and previous.get('models'):
+                result.update(models=previous['models'],fetched_at=previous.get('fetched_at'),stale=True)
+        self.cache[cache_key] = (time.monotonic(), result)
         return result
 
     def _discover(self, provider, base):
@@ -104,7 +107,7 @@ class ProviderModels:
                 return {'provider':provider,'ok':False,'models':[],'detail':str(exc)}
             return {'provider':provider,'ok':True,'models':models,
                     'detail':'Versioned Claude models and effort levels. Access depends on your plan.',
-                    'source':'Claude CLI recommendations and documented version catalog'}
+                    'source':'Signed-in Claude CLI model catalog'}
         if not base:
             return {'provider': provider, 'ok': False, 'models': [], 'detail': 'Enter your server address, then choose Refresh models.'}
         url = urlsplit(base)
@@ -117,7 +120,7 @@ class ProviderModels:
             raise ValueError('Remote model servers require HTTPS.')
         try:
             key = keyring.get_password('BugHunterClaudex', provider) if provider not in LOCAL_PROVIDERS else None
-        except Exception:
+        except (keyring.errors.KeyringError, OSError, RuntimeError):
             key = None
         if provider not in LOCAL_PROVIDERS and not key:
             return {'provider': provider, 'ok': False, 'models': [], 'detail': 'Save your connection key to load the available models.'}
@@ -143,7 +146,7 @@ class ProviderModels:
                             model=model.removeprefix('models/')
                         if not isinstance(model, str) or not model or len(model) > 300:
                             continue
-                        if provider == 'openai' and (not re.match(r'^(gpt-|chatgpt-|o\d)', model) or any(x in model for x in ['audio', 'realtime', 'transcri', 'tts', 'image'])):
+                        if provider == 'openai' and any(x in model.lower() for x in ['audio', 'realtime', 'transcri', 'tts', 'image', 'embedding', 'moderation', 'whisper', 'dall-e', 'sora']):
                             continue
                         if provider=='gemini' and (not model.startswith('gemini-') or any(x in model for x in ('tts','image','live','embedding'))):continue
                         if provider in {'ollama', 'remote_ollama'} and 'embed' in model.lower():

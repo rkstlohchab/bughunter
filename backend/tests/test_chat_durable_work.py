@@ -91,6 +91,31 @@ def test_knowledge_check_runs_without_provider_and_is_saved(app, monkeypatch):
     assert exported['tasks'][0]['id'] == task['id']
 
 
+def test_pentagi_history_saves_rows_without_a_model_or_scan(app, monkeypatch):
+    rows = [{'id': '17', 'title': 'Staging website review', 'status': 'finished'}]
+    calls = []
+    monkeypatch.setattr(app.pentagi, 'flows', lambda: calls.append('flows') or rows)
+    monkeypatch.setattr(app.runs, 'start_agent', lambda **_: pytest.fail('History must not start an agent'))
+    monkeypatch.setattr(app.autopilot, 'start', lambda **_: pytest.fail('History must not start a task'))
+    params = {'message': 'Show PentAGI flow history'}
+    saved = app.dispatch('chat.pentagi_history', params)
+    restored = app.dispatch('chat.get', {'id': saved['id']})
+    assert restored['messages'][-1]['pentagi_flows'] == rows
+    assert 'Staging website review' not in restored['messages'][-1]['content']
+    assert not app.store.list('run')
+    assert not app.store.list('work_task')
+
+    app.store.put('project', {'name': 'Other project'}, id='other')
+    with pytest.raises(ValueError, match='another project'):
+        app.dispatch('chat.pentagi_history', {**params, 'id': saved['id'], 'project_id': 'other'})
+    monkeypatch.setattr(app.pentagi, 'flows', lambda: [])
+    repeated = app.dispatch('chat.pentagi_history', {**params, 'id': saved['id']})
+    assert repeated['id'] == saved['id']
+    assert repeated['messages'][-1]['content'] == 'No PentAGI flows found.'
+    assert len(repeated['messages']) == 4
+    assert calls == ['flows']
+
+
 def test_app_checks_use_fixed_suite_and_report_actual_result(app, monkeypatch):
     calls = []
     def start(suite, approved):
@@ -105,6 +130,26 @@ def test_app_checks_use_fixed_suite_and_report_actual_result(app, monkeypatch):
     app.store.put('p7_run', {**run, 'status': 'failed', 'exit_code': 1, 'detail': 'One regression failed'})
     task = app.tasks.dispatch('tasks.get', {'id': task['id']})
     assert task['status'] == 'failed' and task['result']['exit_code'] == 1
+
+
+def test_discovery_setup_records_reviewed_get_paths_for_existing_project(app, monkeypatch):
+    from bughunter.policy import scope_hash
+    project = app.policy.save_project({'name': 'Existing scan project', 'scope': ['https://owned.example.test/'],
+        'authorization': 'Recorded scope', 'lab_project': True})
+    calls = []
+
+    def start(**params):
+        calls.append(params)
+        return app.store.put('work_task', {'kind': 'website_audit', 'project_id': project['id'], 'status': 'starting'})
+
+    monkeypatch.setattr(app.website_audit, 'start', start)
+    app.chat.task_start({'message': '/scan https://owned.example.test/', 'project_id': project['id'],
+        'approved': True, 'expected_scope': scope_hash(project), 'discover_endpoints': True,
+        'website': {'read_only_paths': ['/*']}})
+    saved = app.policy.project(project['id'])
+    assert saved['scope'] == project['scope'] and saved['authorization'] == project['authorization']
+    assert saved['read_only_paths'] == ['/*']
+    assert calls[0]['discover_endpoints'] is True
 
 
 def test_secondary_workers_do_not_interrupt_active_work(app):

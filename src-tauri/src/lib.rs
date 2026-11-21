@@ -31,15 +31,15 @@ fn backend_python_candidates(root: &std::path::Path, windows: bool) -> Vec<PathB
 fn backend_search_path() -> Result<std::ffi::OsString, String> {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let mut paths = Vec::new();
+    // Respect the launcher's PATH; fallback locations must not shadow a newer CLI.
+    let mut paths: Vec<_> = std::env::split_paths(&inherited).collect();
     if cfg!(target_os = "windows") {
         if let Some(appdata) = std::env::var_os("APPDATA") { paths.push(PathBuf::from(appdata).join("npm")); }
     } else {
-        if let Some(home) = home { paths.push(PathBuf::from(home).join(".local/bin")); }
         if cfg!(target_os = "macos") { paths.push(PathBuf::from("/opt/homebrew/bin")); }
         paths.push(PathBuf::from("/usr/local/bin"));
+        if let Some(home) = home { paths.push(PathBuf::from(home).join(".local/bin")); }
     }
-    paths.extend(std::env::split_paths(&inherited));
     std::env::join_paths(paths).map_err(|e| format!("Could not prepare the backend tool path: {e}"))
 }
 
@@ -344,7 +344,7 @@ mod tests {
         let paths = backend_search_path().unwrap();
         let inherited: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
         let prepared: Vec<_> = std::env::split_paths(&paths).collect();
-        assert!(inherited.iter().all(|path| prepared.contains(path)));
+        assert!(prepared.starts_with(&inherited), "Fallback CLI paths must preserve inherited executable precedence");
     }
 
     #[test]

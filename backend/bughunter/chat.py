@@ -97,10 +97,20 @@ class ChatService:
             for message in list(session.get('messages', [])):
                 if message.get('pending') and message.get('run_id'):
                     session = self.finalize({'id': session['id'], 'run_id': message['run_id']})['session']
+            for task_id in _task_ids(session):
+                task = self.store.get('work_task', task_id)
+                if task and task.get('kind') == 'website_audit' and task.get('status') in {'completed', 'failed', 'cancelled', 'interrupted'}:
+                    session = self.task_result({'id': session['id'], 'task_id': task_id})
             return self._deduplicate_run_replies(session)
         if method == "chat.delete":
             with self._turn_locks[hash(str(params.get('id') or 'new')) % len(self._turn_locks)]:
                 session = self.store.get('chat',str(params.get('id','')))
+                if session and self.tasks:
+                    launches = {m['pentagi_launch']['id']: m['pentagi_launch'] for m in session.get('messages', []) if m.get('pentagi_launch')}
+                    for launch_id, snapshot in launches.items():
+                        launch = self.store.get('pentagi_launch', launch_id)
+                        if launch and launch.get('status') in {'created', 'running', 'waiting'}:
+                            self.tasks.app.pentagi.launch_stop(snapshot['project_id'], launch_id)
                 if session and session.get('mapping_id') and self.tasks:
                     self.tasks.app.mapping_chat.stop(session['id'])
                 if session and self.tasks:
@@ -138,6 +148,10 @@ class ChatService:
             return self.send(params)
         if method == "chat.agent":
             return self.agent(params)
+        if method == "chat.pentagi_history":
+            return self.pentagi_history(params)
+        if method in {'chat.pentagi_scan', 'chat.pentagi_status', 'chat.pentagi_stop'}:
+            return self.pentagi_command(method, params)
         if method == "chat.finalize":
             return self.finalize(params)
         if method == 'chat.stop':
@@ -148,12 +162,63 @@ class ChatService:
             self.tasks.app.runs.stop(run_id)
             return self.finalize({'id': session['id'], 'run_id': run_id})
         if method == 'chat.task_start': return self.task_start(params)
+        if method == 'chat.website_scan': return self.website_scan(params)
         if method == 'chat.task_result': return self.task_result(params)
         if method == "chat.autopilot":
             return self.autopilot(params)
         if method == "chat.delegate":
             return self.delegate(params)
         raise ValueError("Unknown chat operation.")
+
+    def pentagi_command(self, method: str, params: dict):
+        # Share the same conversation locks as ordinary chat turns.
+        with self._turn_locks[hash(str(params.get('id') or 'new')) % len(self._turn_locks)]:
+            if self.tasks is None:
+                raise ValueError('PentAGI chat integration is unavailable.')
+            from .pentagi_chat import PentagiChat
+            service = PentagiChat(self.tasks.app)
+            if method == 'chat.pentagi_scan':
+                return service.send(params)
+            return service.update(params, stop=method == 'chat.pentagi_stop')
+
+    @_serial_turn
+    def pentagi_history(self, params: dict):
+        """Record a read-only history lookup as a chat turn without starting an agent."""
+        bridge = getattr(getattr(self.tasks, 'app', None), 'pentagi', None)
+        if bridge is None:
+            raise ValueError('PentAGI flow history is unavailable.')
+        if self.store.setting('emergency_stop', False):
+            raise ValueError('Tasks are stopped. Use Resume tasks in the top bar.')
+
+        message = params.get('message', '')
+        if not isinstance(message, str) or not message.strip() or len(message) > MAX_INPUT:
+            raise ValueError('Enter a valid request.')
+        message = message.strip()
+        session_id = params.get('id')
+        if session_id is not None and (not isinstance(session_id, str) or not session_id.startswith('chat_')):
+            raise ValueError('Invalid chat session.')
+        session = self.store.get('chat', session_id) if session_id else None
+        if session_id and not session:
+            raise ValueError('Chat not found.')
+        project_id = params.get('project_id') or (session or {}).get('project_id')
+        if session and project_id != session.get('project_id'):
+            raise ValueError('This conversation belongs to another project.')
+        if project_id and not self.store.get('project', project_id):
+            raise ValueError('Select an existing project.')
+        messages = list((session or {}).get('messages', []))
+        if session and (session.get('mapping_id') or session.get('harness_id')):
+            raise ValueError('Open a regular chat to review PentAGI flow history.')
+        if any(m.get('pending') for m in messages):
+            raise ValueError('Wait for the current reply before requesting PentAGI flow history.')
+
+        flows = bridge.flows()
+        answer = 'Recent flows from the connected PentAGI instance.' if flows else 'No PentAGI flows found.'
+        messages.extend([
+            {'role': 'user', 'content': message},
+            {'role': 'assistant', 'content': answer, 'pentagi_flows': flows},
+        ])
+        return self.store.put('chat', {**(session or {}), 'messages': messages, 'project_id': project_id,
+            'title': (session or {}).get('title') or message[:64]}, id=session_id or new_id('chat'))
 
     @_serial_turn
     def agent(self, params: dict):
@@ -272,6 +337,13 @@ class ChatService:
                 "summary": run.get("summary"), "error": run.get("error"),
                 "api_cost_usd": run.get("api_cost_usd")}
 
+    @_serial_turn
+    def website_scan(self, params):
+        if self.tasks is None:
+            raise ValueError('Website scanning is unavailable.')
+        from .website_chat import start_chat_scan
+        return start_chat_scan(self, params)
+
     def task_start(self, params):
         """One desktop-reviewed task. Scope is fixed before starting its worker."""
         app = self.tasks.app
@@ -295,11 +367,21 @@ class ChatService:
                     raise ValueError('Specify 1–30 read-only paths, starting with /.')
                 project = app.policy.save_project({'name':urlsplit(target).hostname+' — public review',
                     'scope':[target], 'authorization':website.get('authorization',''),
-                    'read_only_paths':paths, 'requests_per_second':1, 'max_concurrency':1, 'max_requests':60})
+                    'allow_private':urlsplit(target).hostname in {'localhost','127.0.0.1','::1','host.docker.internal'},
+                    'read_only_paths':paths, 'requests_per_second':1, 'max_concurrency':1,
+                    'max_requests':params.get('max_requests',80) if params.get('discover_endpoints') else 60})
                 project_id = project['id']
                 session_id = None  # Keep an existing conversation's project unchanged.
             elif params.get('expected_scope') != scope_hash(project):
                 raise ValueError('The website scope changed. Cancel this setup and review the task again.')
+            if not project.get('read_only_paths'):
+                paths = (params.get('website') or {}).get('read_only_paths')
+                if not isinstance(paths,list) or not paths or len(paths)>30 or any(not isinstance(p,str) or not p.startswith('/') or len(p)>250 for p in paths):
+                    raise ValueError('Specify 1–30 approved GET paths for this website project.')
+                project = app.policy.save_project({**project, 'read_only_paths': paths})
+            requested_url = re.search(r'https?://[^\s<>]+', str(params.get('message', '')))
+            params = {**params, 'seed_url': params.get('seed_url') or (params.get('website') or {}).get('url')
+                      or (requested_url[0] if requested_url else None)}
             import time
             gateway = self.store.setting('gateway', {})
             if not project.get('lab_project') and time.time()-float(gateway.get('verified_at') or 0)>300:
@@ -317,7 +399,9 @@ class ChatService:
             raise ValueError('This task does not belong to this conversation.')
         if any(m.get('run_id')==task_id for m in session.get('messages',[])):
             return self.finalize({'id':session['id'],'run_id':task_id})['session']
-        if task_id in session.get('reported_tasks', []): return session
+        if task_id in session.get('reported_tasks', []):
+            prior = self.store.get('work_task', task_id)
+            if not prior or prior.get('kind') != 'website_audit': return session
         task = self.tasks.dispatch('tasks.get', {'id':task_id})
         if task.get('status') not in {'completed','failed','cancelled','interrupted','blocked','limited'}:
             return session
@@ -325,16 +409,22 @@ class ChatService:
         lines = [str(task.get('title') or 'Task') + ': ' + task['status'].replace('_',' ') + '.']
         if task.get('error'): lines.append(str(task['error']))
         if task.get('kind') == 'website_audit':
-            lines.append(f"Observed {len(result.get('pages',[]))} pages and {result.get('requests_sent',0)} requests. No vulnerability was automatically confirmed.")
-            for issue in result.get('observations',[])[:10]: lines.append('- Review lead: '+str(issue['title'])+' ('+str(issue['path'])+')')
-            render = result.get('public_render') or {}
-            if render: lines.append('Browser coverage: '+str(render.get('coverage','partial'))+'. '+str(render.get('message','')))
+            from .scan_summary import markdown
+            lines = [markdown(result, task['status'])]
+            if task.get('error'): lines.append(str(task['error']))
             if result.get('render_error'): lines.append('Rendering incomplete: '+str(result['render_error']))
-            lines.append('Evidence: '+', '.join(id for page in result.get('pages',[]) for id in page.get('evidence_ids',[])))
         elif task.get('summary'): lines.append(str(task['summary']))
         else: lines.append('Saved results are available in Activity and results below.')
-        messages = session.get('messages',[]) + [{'role':'assistant','content':redact_text('\n'.join(lines)), 'task_id':task_id}]
-        return self.store.put('chat',{**session,'messages':messages,'reported_tasks':session.get('reported_tasks',[])+[task_id]},id=session['id'])
+        answer = {'role':'assistant','content':redact_text('\n'.join(lines)), 'task_id':task_id}
+        previous = session.get('messages', [])
+        existing = next((i for i,m in enumerate(previous) if m.get('role') == 'assistant' and m.get('task_id') == task_id and
+            ('Website scan result' in m.get('content', '') or 'Website route and endpoint scan:' in m.get('content', '') or 'No vulnerability was automatically confirmed.' in m.get('content', ''))), None)
+        if existing is not None:
+            if previous[existing] == answer: return session
+            messages = [answer if i == existing else m for i,m in enumerate(previous)]
+        else:
+            messages = previous + [answer]
+        return self.store.put('chat',{**session,'messages':messages,'reported_tasks':list(dict.fromkeys(session.get('reported_tasks',[])+[task_id]))},id=session['id'])
 
     @_serial_turn
     def autopilot(self, params: dict):
@@ -352,7 +442,9 @@ class ChatService:
             raise ValueError('This conversation belongs to another project.')
         result = self.tasks.app.autopilot.start(message=message,project_id=project_id,
             source_ids=params.get('source_ids') or [],approved=params.get('approved') is True,
-            max_pages=params.get('max_pages',12),render_public=params.get('render_public',False))
+            max_pages=params.get('max_pages',12),render_public=params.get('render_public',False),
+            discover_endpoints=params.get('discover_endpoints',False),check_cors=params.get('check_cors',False),
+            max_requests=params.get('max_requests',80),max_depth=params.get('max_depth',4),seed_url=params.get('seed_url'))
         detail=result.get('result') or {}
         workflow=result.get('workflow') or result.get('kind') or ''
         if workflow == 'app_checks':
@@ -477,9 +569,11 @@ class ChatService:
                 'and records each observation. No real website, order, or payment is touched. '
                 'Task ID: '+str(result['id'])+'. Check task progress for verified results.')
         elif result.get('kind')=='website_audit':
-            answer=('Started a scoped read-only website review through the existing policy gateway. '
-                'It will record real page evidence and review-only findings in Tasks. '
-                'Task ID: '+str(result['id'])+'. No exploit or confirmed vulnerability is claimed.')
+            options = result.get('scan_options') or {}
+            answer=('Scanning '+str(params.get('seed_url') or 'the selected website')+'. '
+                'I will crawl public GET routes, discover endpoint candidates and check their responses. '
+                f"Limits: {options.get('max_pages',params.get('max_pages',12))} URLs and {options.get('max_requests',params.get('max_requests',80))} requests. "
+                'I will post a final summary here with findings, suggested fixes and coverage gaps. Use Stop task or Stop all to cancel.')
         else:
             answer='Task recorded. Open Tasks to review its actual result.'
         messages=list((session or {}).get('messages',[]))

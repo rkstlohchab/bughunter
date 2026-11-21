@@ -56,6 +56,8 @@ See [chat controls](docs/chat-controls.md), [AI connections](docs/ai-connections
 
 PentAGI flow review, Haddix-derived testing checklists, and the checkout quote regression lab are documented in [PentAGI + commerce integration](docs/pentagi-haddix-commerce.md).
 
+Native website crawling, route/API discovery, response checks and CORS comparisons are documented in [Website scanning](docs/website-scanning.md).
+
 # BugHunterClaudex
 
 A personal macOS workbench that connects cited learning materials, captured web traffic, controlled tests, and evidence reports. Built with Tauri 2, React/TypeScript, and a packaged Python backend.

@@ -1,5 +1,13 @@
 # AI Chat and Kaggle llama.cpp
 
+## Live model lists and saved knowledge
+
+The Chat model picker loads models from connected providers, rather than a fixed version list. It refreshes when opened, when the window regains focus, and every minute while Chat is visible. API catalogs use a 60-second cache; **Refresh** bypasses it. Claude and ChatGPT subscriptions use the signed-in CLI/account catalog; API connections use their model-list endpoint. Discovery sends no inference request. A failed refresh retains the last good catalog with a visible stale notice, and selection remains unchanged. Providers may expose different models by account or connection; a subscription list and an API list need not match. Custom model IDs remain configurable in Settings.
+
+Library opens with **All saved knowledge**, independently of the website project selected for Chat. Use **Library project** to browse a specific course or project's references. Library search uses that same filter. Selecting a website project does not remove or reassign imported courses.
+
+Each desktop startup enables new tasks automatically. **Stop all** still pauses the current app session; **Resume tasks** enables new work during that session. Reopening the app clears the global pause after recovery, while interrupted scans, cancelled imports and old task grants remain inactive.
+
 **AI Chat** in the left sidebar is a direct conversation with the currently selected reasoning model. It does **not** run tools or require a target project. Conversations are saved locally in the workbench database. Use **Investigation** for project-scoped agent tool use, and the specialist workspaces for their respective tasks.
 
 ## Connect the Kaggle MoE model

@@ -63,6 +63,44 @@ def test_model_list_http_error_is_not_fake_success_or_secret(app,monkeypatch):
     assert 'secret' not in json.dumps(result)
 
 
+def test_future_model_names_and_refresh_expiry_preserve_last_good_catalog(app,monkeypatch):
+    monkeypatch.setattr('bughunter.provider_models.keyring.get_password',lambda *a:'fixture-key')
+    clock=[100.0];calls=[];fail=[False]
+    monkeypatch.setattr('bughunter.provider_models.time.monotonic',lambda:clock[0])
+    def handle(request):
+        calls.append(request)
+        if fail[0]:return httpx.Response(503)
+        return httpx.Response(200,json={'data':[{'id':'future-chat-family-v99'},{'id':'text-embedding-fixture'}]})
+    client=httpx.Client
+    monkeypatch.setattr('bughunter.provider_models.httpx.Client',lambda **kw:client(transport=httpx.MockTransport(handle),**kw))
+    result=app.provider_models.discover('openai')
+    assert [row['id'] for row in result['models']]==['future-chat-family-v99']
+    assert result['fetched_at'] and not result['stale']
+    app.provider_models.discover('openai');assert len(calls)==1
+    clock[0]+=61
+    app.provider_models.discover('openai');assert len(calls)==2
+    fail[0]=True
+    stale=app.provider_models.discover('openai',refresh=True)
+    assert stale['stale'] and not stale['ok'] and stale['models']==result['models']
+    # A previous endpoint's models must not follow a connection change.
+    changed=app.provider_models.discover('openai',api_base_url='https://other.example/v1')
+    assert not changed['stale'] and not changed['models']
+
+
+def test_saved_api_catalog_does_not_prevent_live_discovery(app,monkeypatch):
+    monkeypatch.setattr(app.media,'status',lambda:{})
+    monkeypatch.setattr(app.settings,'credentials',lambda:{'openai':True})
+    app.store.set_setting('provider_model_catalogs',{'openai':{'ok':True,'api_base_url':'https://api.openai.com/v1','models':[{'id':'old-model'}]}})
+    calls=[]
+    def discover(provider,**kwargs):
+        calls.append(provider)
+        return {'ok':True,'models':[{'id':'new-model'}],'detail':'Live fixture'}
+    monkeypatch.setattr(app.provider_models,'discover',discover)
+    models=app.available_models()
+    assert 'openai' in calls
+    assert next(p for p in models['providers'] if p['provider']=='openai')['models']==['new-model']
+
+
 def test_connections_restore_endpoint_and_never_reuse_other_provider_endpoint(app):
     app.settings.save({'provider':'openai_compatible','model':'server-model','api_base_url':'https://model.example/v1'})
     app.settings.save({'provider':'ollama','model':'local-model','api_base_url':'http://localhost:11434','local_only':True})

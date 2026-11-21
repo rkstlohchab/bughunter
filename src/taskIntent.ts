@@ -1,6 +1,14 @@
 /** Small, deterministic UI router. This proposes workflows; it never executes a tool. */
 export type TaskIntent = 'chat' | 'website' | 'cart' | 'memory' | 'agents' | 'research';
 
+/** Open native website discovery setup before model-driven task routing. */
+export function wantsWebsiteScan(message: string): boolean {
+  const text = message.trim();
+  return /^\/scan\s+https?:\/\/\S+$/i.test(text)
+    || /^(?:please\s+)?(?:crawl|scan|discover)\b/i.test(text) && /https?:\/\//i.test(text)
+      && /\b(?:website|routes?|endpoints?)\b/i.test(text) && !/\bpentagi\b/i.test(text);
+}
+
 /** Open the cited mapping workflow; execution still requires a selected native process. */
 export function wantsMappingResearch(message: string): boolean {
   const text = message.trim();

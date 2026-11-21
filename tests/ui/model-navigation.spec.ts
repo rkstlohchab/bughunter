@@ -1,6 +1,23 @@
 import {expect,test} from '@playwright/test';
 import {chatFixture} from './chat-fixture';
 
+test('opening the model picker refreshes new provider models without changing the selection',async({page})=>{
+ await chatFixture(page);let requests=0;
+ await page.route('http://127.0.0.1:8765/rpc',async route=>{
+  if(route.request().method()==='OPTIONS')return route.fallback();
+  const {id,method}=route.request().postDataJSON();if(method!=='models.available')return route.fallback();
+  requests++;
+  await route.fulfill({headers:{'Access-Control-Allow-Origin':'*'},json:{id,result:{active:{provider:'codex',model:'existing-model'},providers:[{
+   provider:'codex',label:'ChatGPT subscription',ready:true,models:requests>1?['future-model','existing-model']:['existing-model'],catalog_source:'Account catalog'
+  }]}}});
+ });
+ await page.goto('/');const trigger=page.getByRole('button',{name:'Choose a model',exact:true});
+ await expect(trigger).toContainText('existing-model');await trigger.click();
+ await expect(page.getByRole('menuitemradio',{name:'future-model',exact:true})).toBeVisible();
+ await expect(trigger).toContainText('existing-model');
+ await expect(page.getByRole('menuitemradio',{name:'existing-model',exact:true})).toHaveAttribute('aria-checked','true');
+});
+
 test('a model click survives a null focus target in the desktop webview',async({page})=>{
  await chatFixture(page);let selected=false;
  await page.route('http://127.0.0.1:8765/rpc',async route=>{
@@ -206,9 +223,9 @@ test('a failed model catalog shows a retryable error instead of a blank menu',as
   await chatFixture(page);let attempts=0;
   await page.route('http://127.0.0.1:8765/rpc',async route=>{
     if(route.request().method()==='OPTIONS')return route.fallback();
-    const {id,method}=route.request().postDataJSON();if(method!=='models.available')return route.fallback();
+    const {id,method,params}=route.request().postDataJSON();if(method!=='models.available')return route.fallback();
     attempts++;
-    const payload=attempts===1?{id,error:{message:'Fixture discovery unavailable'}}:{id,result:{active:{provider:'codex',model:'gpt-6.1-sol'},providers:[{provider:'codex',label:'ChatGPT subscription',ready:true,models:['gpt-6.1-sol']} ]}};
+    const payload=!params?.refresh?{id,error:{message:'Fixture discovery unavailable'}}:{id,result:{active:{provider:'codex',model:'gpt-6.1-sol'},providers:[{provider:'codex',label:'ChatGPT subscription',ready:true,models:['gpt-6.1-sol']} ]}};
     return route.fulfill({json:payload,headers:{'Access-Control-Allow-Origin':'*'}});
   });
   await page.goto('/');await page.getByRole('button',{name:'Choose a model',exact:true}).click();

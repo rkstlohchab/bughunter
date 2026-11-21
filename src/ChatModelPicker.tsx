@@ -7,8 +7,8 @@ import type {Category} from './aiProviders';
 import {effortSummary} from './ModelEffort';
 import type {ModelOption} from './ModelEffort';
 
-export type ProviderInfo={provider:string;label:string;kind:string;ready:boolean;needs:string;models:string[];model_options?:(ModelOption&{detail?:string})[];active:boolean};
-type Props={providers:ProviderInfo[];active:{provider:string;model:string};compact?:boolean;floating?:boolean;disabled?:boolean;loading?:boolean;error?:string;label?:string;onPick:(provider:string,model:string)=>void;onConfigure:()=>void;onRefresh?:()=>void|Promise<void>};
+export type ProviderInfo={provider:string;label:string;kind:string;ready:boolean;needs:string;models:string[];model_options?:(ModelOption&{detail?:string})[];active:boolean;catalog_source?:string;catalog_updated_at?:string;catalog_stale?:boolean};
+type Props={providers:ProviderInfo[];active:{provider:string;model:string};compact?:boolean;floating?:boolean;disabled?:boolean;loading?:boolean;error?:string;label?:string;onPick:(provider:string,model:string)=>void;onConfigure:()=>void;onRefresh?:()=>void|Promise<void>;onOpen?:()=>void};
 
 export function modelDisplayName(id:string,label?:string){
   if(label&&label!==id)return label;
@@ -25,7 +25,7 @@ export function compactModelName(id:string,label?:string){
   return modelDisplayName(id,label);
 }
 
-export default function ChatModelPicker({providers,active,onPick,onConfigure,onRefresh,compact=false,floating=false,disabled=false,loading=false,error='',label:accessibleLabel='Choose a model'}:Props){
+export default function ChatModelPicker({providers,active,onPick,onConfigure,onRefresh,onOpen,compact=false,floating=false,disabled=false,loading=false,error='',label:accessibleLabel='Choose a model'}:Props){
   const [open,setOpen]=useState(false);const [category,setCategory]=useState<Category>('subscription');
   const [providerId,setProviderId]=useState('');const [query,setQuery]=useState('');
   const [refreshing,setRefreshing]=useState(false);const [refreshError,setRefreshError]=useState('');
@@ -48,8 +48,14 @@ export default function ChatModelPicker({providers,active,onPick,onConfigure,onR
     if(open){close();return;}
     const initial=current?.ready?current:providers.find(provider=>provider.ready&&provider.models.length)||current;
     setCategory(categoryFor(initial?.provider||active.provider));setProviderId(initial?.provider||'');setQuery('');setOpen(true);
+    onOpen?.();
   }
   useEffect(()=>{if(open)categoryMenu.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus();},[open]);
+  useEffect(()=>{
+    if(!open||query||!providers.length||providers.some(provider=>categoryFor(provider.provider)===category))return;
+    const available=providers.find(provider=>provider.ready&&provider.models.length)||providers[0];
+    setCategory(categoryFor(available.provider));setProviderId(available.provider);
+  },[open,query,providers,category]);
   useEffect(()=>{if(open&&focusModels.current){modelMenu.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled),[role^="menuitem"]:not(:disabled)')?.focus();focusModels.current=false;}},[selected?.provider,open]);
   useLayoutEffect(()=>{
     if(!open||!floating)return;
@@ -87,11 +93,13 @@ export default function ChatModelPicker({providers,active,onPick,onConfigure,onR
           {selected&&<><div className="model-submenu-title"><ArrowLeft size={14} aria-hidden="true"/><strong>{selected.label}</strong><span>{selected.models.length}</span></div>
             <div className="model-group">{selected.models.map(model=>{const option=selected.model_options?.find(item=>item.id===model);const label=option?.label||model;const checked=selected.provider===active.provider&&model===active.model;
               return <button key={model} type="button" role="menuitemradio" aria-label={label} disabled={disabled||!selected.ready} aria-checked={checked} className={`model-opt ${checked?'on':''}`} title={model} onClick={()=>{onPick(selected.provider,model);close();}}><span><strong>{modelDisplayName(model,option?.label)}</strong>{option&&<small className="model-effort-summary">{effortSummary(option.effort)}{option.detail&&` · ${option.detail}`}</small>}</span>{checked&&<Check size={15}/>}</button>;})}</div>
+            {selected.catalog_stale&&<p role="status" className="model-need">Showing the last saved model list. The provider could not refresh it.</p>}
+            {selected.catalog_source&&<p className="model-need">{selected.catalog_source}{selected.catalog_updated_at&&` · Updated ${new Date(selected.catalog_updated_at).toLocaleString()}`}</p>}
             {selected.needs&&<p className="model-need">{selected.needs}</p>}{(!selected.ready||!selected.models.length)&&<button type="button" role="menuitem" className="model-opt" onClick={()=>{close();onConfigure();}}>Configure {selected.label}</button>}
           </>}
         </div>
       </div>
-      <p className="model-catalog-note">Choose a provider to browse its models. Only that provider’s list opens.</p>
+      <p className="model-catalog-note">Models come from your connected providers and refresh automatically. Availability depends on your account and connection.</p>
     </div></>;
   return <div className={`model-picker ${compact?'compact-model-picker':''}`} ref={root} onBlur={event=>{const next=event.relatedTarget as Node|null;
     // macOS WebKit blurs to null when a button is clicked without focusing it.

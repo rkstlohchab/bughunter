@@ -81,6 +81,8 @@ class Application:
                 owner.close()
                 raise ValueError("This data directory is already open in another desktop/backend instance.")
             self._owner_file = owner
+            # Invalidate work/grants from the previous desktop lifetime.
+            self.store.set_setting('stop_generation', self.store.setting('stop_generation', 0) + 1)
         if primary:
             from .retired_prompts import retire_prompt_workflow
             retire_prompt_workflow(self.store)
@@ -184,15 +186,18 @@ class Application:
         self._claude_cache = None
         self._claude_cache_time = 0
         if primary:
+            self.policy.recover()
+            self.runs.recover()
+            self.store.set_setting("lab_runtime",{})
+            self.store.set_setting("emergency_stop",False)
+            self.harness.desktop.reset()
             from .reference_pack import seed_pack
             try:
                 seed_pack(self.knowledge)
             except Exception as error:
                 # Bundled references are optional; they must never prevent startup.
                 self.store.event('reference_pack.seed_failed', {'error': str(error)[:300]})
-            self.policy.recover()
-            self.runs.recover()
-            self.store.set_setting("lab_runtime",{})
+            self.store.event('system.startup_ready', {'message':'New tasks enabled; interrupted work was not replayed.'})
 
     @property
     def tools(self):
@@ -514,19 +519,19 @@ class Application:
                 "recent_events":self.store.events(max(0,int(p.get("after",0))),30)}
         raise ValueError(f"Unknown application operation: {method}")
 
-    # Curated, sensible default model lists per provider for the chat picker.
+    # Provider identities only. Model IDs come from each connected catalog.
     PROVIDER_CATALOG = {
         "claude_code": {"label": "Claude subscription", "kind": "subscription",
-                        "models": ["opus", "sonnet", "haiku"]},
+                        "models": []},
         "codex": {"label": "ChatGPT subscription", "kind": "subscription", "models": []},
         'gemini_cli':{'label':'Google AI subscription','kind':'subscription','models':[]},
-        'gemini':{'label':'Gemini API','kind':'api','models':['gemini-3.8-flash','gemini-3.7-flash','gemini-3.1-pro-preview']},
+        'gemini':{'label':'Gemini API','kind':'api','models':[]},
         "anthropic": {"label": "Anthropic API", "kind": "api",
-                      "models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]},
+                      "models": []},
         "openai": {"label": "OpenAI API", "kind": "api",
-                   "models": ["gpt-4.1", "gpt-4.1-mini", "gpt-4o"]},
+                   "models": []},
         "deepseek": {"label": "DeepSeek", "kind": "api",
-                     "models": ["deepseek-chat", "deepseek-reasoner"]},
+                     "models": []},
         "ollama": {"label": "Local model (Ollama)", "kind": "local", "models": []},
         "remote_ollama": {"label": "Remote Ollama", "kind": "api", "models": []},
         "openai_compatible": {"label": "Kaggle / custom model", "kind": "api", "models": []},
@@ -541,7 +546,6 @@ class Application:
         active_provider = settings.get("provider")
         active_model = settings.get("model")
         connections = {**self.store.setting('provider_connections', {}), active_provider: settings}
-        catalogs = self.store.setting('provider_model_catalogs', {})
         if self._claude_cache is None or time.monotonic() - self._claude_cache_time > 30:
             self._claude_cache = claude_status()
             self._claude_cache_time = time.monotonic()
@@ -555,8 +559,10 @@ class Application:
         for provider, meta in self.PROVIDER_CATALOG.items():
             ready, needs, models = False, "", list(meta["models"])
             options=[]
+            catalog={}
             if provider in {'claude_code','codex','gemini_cli'}:
                 status = self.provider_models.discover(provider,refresh=True) if refresh else self.provider_models.discover(provider)
+                catalog=status
                 ready = bool(status.get('ok'))
                 options = status.get('models', [])
                 models = [m['id'] for m in options]
@@ -568,19 +574,16 @@ class Application:
             elif provider in {"anthropic", "openai",'gemini', "deepseek", "remote_ollama", "openai_compatible"}:
                 ready = bool(creds.get(provider))
                 needs = "" if ready else "Add an API key in Settings."
-                if provider == "openai_compatible" and settings.get("api_base_url"):
-                    models = models or [settings.get("model") or "custom"]
             elif provider == "crucible":
                 ready = bool(connections.get(provider, {}).get("api_base_url"))
                 needs = "" if ready else "Set your device address in Settings."
             profile = connections.get(provider, {})
-            catalog = catalogs.get(provider, {})
             from .provider_models import DEFAULT_URLS
             endpoint = (profile.get('api_base_url') or DEFAULT_URLS.get(provider, '')).rstrip('/')
-            if provider not in {'codex','claude_code','gemini_cli','ollama'} and ready and (refresh or not catalog.get('ok') or catalog.get('api_base_url')!=endpoint):
+            if provider not in {'codex','claude_code','gemini_cli','ollama'} and ready:
                 discovered=self.provider_models.discover(provider,api_base_url=profile.get('api_base_url',''),refresh=refresh)
-                if discovered.get('ok'):catalog={**discovered,'api_base_url':endpoint}
-                else:needs=discovered.get('detail','Could not refresh this model list.')
+                catalog={**discovered,'api_base_url':endpoint}
+                if not discovered.get('ok'):needs=discovered.get('detail','Could not refresh this model list.')
             if provider not in {'codex', 'claude_code','gemini_cli'} and catalog.get('api_base_url') == endpoint:
                 options=catalog.get('models', [])
                 models = [m['id'] for m in options]
@@ -597,6 +600,8 @@ class Application:
             out.append({"provider": provider, "label": meta["label"], "kind": meta["kind"],
                         "ready": ready, "needs": needs, "models": models,
                         "model_options": options,
+                        "catalog_source":catalog.get('source',''),"catalog_updated_at":catalog.get('fetched_at'),
+                        "catalog_stale":catalog.get('stale',False),
                         "active": provider == active_provider})
         return {"providers": out, "active": {"provider": active_provider, "model": active_model,
                 'reasoning_effort':settings.get('reasoning_effort','')}}
@@ -659,6 +664,9 @@ class Application:
         attempt('requests', self.policy.stop)
         attempt('game runtime',self.game_runtime.stop)
         attempt('chat and desktop harness',self.harness.stop_all)
+        for launch in self.store.list('pentagi_launch'):
+            if launch.get('status') in {'created', 'running', 'waiting'}:
+                attempt('PentAGI flow ' + launch['flow_id'], lambda row=launch: self.pentagi.launch_stop(row['project_id'], row['id']))
         for workflow in self.store.list('workflow_run'):
             if workflow.get('status')=='running':attempt(workflow['id'],lambda row=workflow:self.workflows.stop(id=row['id']))
         for recipe in self.store.list('cheat_recipe'):
@@ -911,6 +919,9 @@ class Application:
 
     def delete_project(self, id):
         project = self.policy.project(id)
+        for launch in self.store.list('pentagi_launch', project_id=id):
+            if launch.get('status') in {'created', 'running', 'waiting'}:
+                self.pentagi.launch_stop(id, launch['id'])
         for job in self.store.list('mapping_research', project_id=id):
             self.memory_mappings.stop(job['id'])
         mapping_receipts = [self.memory_mappings.receipts / (check['id'] + '.json')
@@ -940,7 +951,7 @@ class Application:
                 self.policy.cancel(action["id"])
         if project.get("lab_project"):
             self.lab.stop()
-        kinds = ("traffic","test","action","finding","run","asset","observation","script_draft","reviewed_skill","work_task","work_task_event","research_watch","research_discovery","mapping_research","mapping_candidate","mapping_check","mapping_chat")
+        kinds = ("traffic","test","action","finding","run","asset","observation","script_draft","reviewed_skill","work_task","work_task_event","research_watch","research_discovery","mapping_research","mapping_candidate","mapping_check","mapping_chat","web_endpoint")
         counts = {kind:len(self.store.list(kind,project_id=id)) for kind in kinds}
         with self.store.connection(immediate=True) as db:
             db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",("deleted_project:"+id,"true"))

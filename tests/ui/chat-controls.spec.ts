@@ -1,6 +1,35 @@
 import {expect,test} from '@playwright/test';
 import {chatFixture} from './chat-fixture';
 
+test('chat displays PentAGI history as read-only data', async ({page}) => {
+  const state = await chatFixture(page);
+  const prompt = 'Show PentAGI flow history';
+  const title = '[Review](https://example.test/)';
+  await page.route('http://127.0.0.1:8765/rpc', async route => {
+    if (route.request().method() === 'OPTIONS') return route.fallback();
+    const {id, method, params} = route.request().postDataJSON();
+    if (method !== 'chat.pentagi_history') return route.fallback();
+    expect(params.message).toBe(prompt);
+    const session = {id: 'chat_pentagi', title: prompt, messages: [
+      {role: 'user', content: prompt},
+      {role: 'assistant', content: 'Recent flows from the connected PentAGI instance.',
+        pentagi_flows: [{id: '17', title, status: 'finished'}]},
+    ]};
+    state.chats = [session];
+    await route.fulfill({json: {id, result: session}, headers: {'Access-Control-Allow-Origin': '*'}});
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', {name: prompt, exact: true}).click();
+  await page.getByRole('button', {name: 'Send', exact: true}).click();
+  const flows = page.getByRole('list', {name: 'Recent PentAGI flows'});
+  await expect(flows).toContainText(title + ' · finished');
+  await expect(flows.getByRole('link')).toHaveCount(0);
+  await page.reload();
+  await expect(flows).toContainText(title + ' · finished');
+  expect(state.calls.some(call => call.method === 'chat.agent' || call.method === 'chat.autopilot')).toBe(false);
+});
+
 test('global stop is visible in Chat, Library and Settings and Resume does not replay work',async({page})=>{
   const state=await chatFixture(page,{completeAfter:1000});
   await page.goto('/');

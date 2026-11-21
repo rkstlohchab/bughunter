@@ -3,6 +3,35 @@ import {chatFixture} from './chat-fixture';
 
 const folder=(origin:string,label:string,extra:Record<string,unknown>={})=>({origin,origin_label:{offline:'Offline: your files and courses',online:'Online: links you added',built_in:'Built-in: BugHunter reference notes'}[origin],label,...extra});
 
+test('a website project does not hide the saved game course in Library',async({page})=>{
+ await chatFixture(page);
+ await page.addInitScript(()=>localStorage.setItem('bughunter.project','website-project'));
+ const projects=[{id:'website-project',name:'Website scan'},{id:'course-project',name:'Game Hacking Course'}];
+ const sources=[{id:'game-course',title:'Ultimate Game Hacking Course',status:'ready',project_id:'course-project',library_folder:folder('offline','Game Hacking Course')},
+   {id:'website-notes',title:'Website notes',status:'ready',project_id:'website-project',library_folder:folder('offline','Website')}];
+ const searches:any[]=[];
+ await page.route('http://127.0.0.1:8765/rpc',async route=>{
+  if(route.request().method()==='OPTIONS')return route.fallback();
+  const {id,method,params}=route.request().postDataJSON();let result:any;
+  if(method==='projects.list')result=projects;
+  if(method==='sources.list')result=sources;
+  if(method==='knowledge.search'){searches.push(params);result=[];}
+  if(result===undefined)return route.fallback();
+  await route.fulfill({headers:{'Access-Control-Allow-Origin':'*'},json:{id,result}});
+ });
+ await page.goto('/');await page.getByRole('button',{name:'Library',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Ultimate Game Hacking Course',exact:true})).toBeVisible();
+ await expect(page.getByLabel('Library project',{exact:true})).toHaveValue('');
+ await expect(page.getByLabel('Project',{exact:true})).toHaveValue('website-project');
+ await page.getByRole('textbox',{name:'Search knowledge'}).fill('game memory');
+ await page.getByRole('button',{name:'Search',exact:true}).click();
+ await expect.poll(()=>searches.length).toBe(1);expect(searches[0].project_id).toBeNull();
+ await page.getByLabel('Library project',{exact:true}).selectOption('website-project');
+ await expect(page.getByRole('button',{name:'Ultimate Game Hacking Course',exact:true})).toHaveCount(0);
+ await page.getByLabel('Library project',{exact:true}).selectOption('course-project');
+ await expect(page.getByRole('button',{name:'Ultimate Game Hacking Course',exact:true})).toBeVisible();
+});
+
 test('Library groups resources by origin and course, and Move to folder saves the choice',async({page})=>{
  await chatFixture(page);const calls:any[]=[];
  const sources=[

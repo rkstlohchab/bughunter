@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .policy import canonical_url, classify_effect, validate_scope
 from .store import now
@@ -39,9 +39,12 @@ class PageLinks(HTMLParser):
         self.resources = []
         self.meta_csp = False
         self.meta_referrer = False
+        self.base_href = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'base' and attrs.get('href') and self.base_href is None:
+            self.base_href = attrs['href']
         if tag == 'meta':
             if str(attrs.get('http-equiv', '')).lower() == 'content-security-policy' and attrs.get('content'):
                 self.meta_csp = True
@@ -156,6 +159,7 @@ def inspect_page(url: str, response: dict) -> tuple[list[str], list[dict], dict]
     if cookie and 'secure' not in cookie.lower() and urlsplit(url).scheme == 'https':
         observations.append({'kind':'session', 'title':'Cookie without Secure attribute observed', 'detail':'Review whether the cookie is security sensitive.'})
     return parser.links[:120], observations[:10], {'status':status, 'forms':parser.forms[:12],
+        'document_base': urlunsplit((*urlsplit(urljoin(url, parser.base_href or ''))[:3], '', '')),
         'content_type':content_type[:120], 'size':len(text) if isinstance(text,str) else 0,
         'resources': [{'path': urlsplit(urljoin(url, r['url'])).path[:250],
                        'origin': urlsplit(urljoin(url, r['url'])).scheme+'://'+urlsplit(urljoin(url, r['url'])).netloc,
@@ -182,7 +186,8 @@ class WebsiteAudit:
                 events = (previous.get('events', []) + [{'time': now(), 'kind': kind, 'text': text[:400], **extras}])[-200:]
                 self.store.put('work_task', {**previous, 'events': events}, id=id)
 
-    def start(self, project_id: str, approved: bool = False, max_pages: int = 12, seed_url: str | None = None, render_public: bool = False):
+    def start(self, project_id: str, approved: bool = False, max_pages: int = 12, seed_url: str | None = None, render_public: bool = False,
+              discover_endpoints: bool = False, check_cors: bool = False, max_requests: int = 80, max_depth: int = 4):
         self.store.require_desktop_owner()
         if approved is not True:
             raise ValueError('Review and explicitly authorize the read-only audit first.')
@@ -192,17 +197,29 @@ class WebsiteAudit:
             raise ValueError('Add an authorized website target to your project.')
         if not project.get('read_only_paths'):
             raise ValueError('Configure known read-only GET paths in Targets first. The audit will not guess which site actions are safe.')
-        if type(max_pages) is not int or not 1 <= max_pages <= MAX_PAGES:
-            raise ValueError('Choose 1–30 pages.')
+        if type(discover_endpoints) is not bool or type(check_cors) is not bool:
+            raise ValueError('Discovery and CORS options must be boolean.')
+        if type(max_pages) is not int or not 1 <= max_pages <= (200 if discover_endpoints else MAX_PAGES):
+            raise ValueError('Choose 1–200 URLs for discovery or 1–30 pages for a page review.')
+        if type(max_requests) is not int or not 1 <= max_requests <= 400 or type(max_depth) is not int or not 0 <= max_depth <= 8:
+            raise ValueError('Choose 1–400 requests and a crawl depth of 0–8.')
         if type(render_public) is not bool: raise ValueError('render_public must be boolean.')
         if render_public and project.get('lab_project'):
             raise ValueError('Public rendering requires a verified gateway project.')
+        if discover_endpoints and render_public:
+            raise ValueError('Run browser rendering as a separate page review so its requests have a separate budget.')
         start_url = canonical_url(seed_url or project['scope'][0])
         if not eligible(project, start_url):
             raise ValueError('Start URL must be explicitly in-scope and classified read-only (and without query parameters).')
         # The policy gateway is the only network transport for real websites.
         if not project.get('lab_project'):
             gw = self.store.setting('gateway', {})
+            if discover_endpoints and (not gw.get('verified_at') or time.time() - gw['verified_at'] > 300):
+                runtime = self.store.setting('gateway_runtime', {})
+                if not runtime.get('port'):
+                    self.app.tools.gateway_start(port=int(self.app.settings.get().get('gateway_port') or 8091))
+                self.app.tools.gateway_verify_direct()
+                gw = self.store.setting('gateway', {})
             if not gw.get('verified_at') or time.time() - gw['verified_at'] > 300:
                 raise ValueError('Connect the built-in policy gateway (or verified Burp route) in Settings before running this audit.')
         with self._mutex:
@@ -211,14 +228,21 @@ class WebsiteAudit:
                 raise ValueError('An automated website audit is already running in this project.')
             task = self.store.put('work_task', {
                 'kind':'website_audit', 'project_id':project_id,
-                'title':'Read-only website audit', 'status':'starting',
+                'title':'Website route and endpoint scan' if discover_endpoints else 'Read-only website audit', 'status':'starting',
+                'scan_options': {'discover_endpoints': discover_endpoints, 'check_cors': check_cors,
+                                 'max_requests': max_requests, 'max_depth': max_depth, 'max_pages': max_pages},
                 'source':'policy_gateway_observed', 'events':[
                     {'time':now(), 'kind':'created', 'text':'Operator approved bounded read-only audit via policy gateway.'}],
                 'result':{'pages':[], 'observations':[], 'links_discovered':0, 'findings':[], 'requests_sent':0, 'skipped':0},
             })
             cancel = threading.Event()
             self._active[task['id']] = cancel
-            thread = threading.Thread(target=self._run, args=(task['id'], project_id, start_url, max_pages, cancel, render_public), daemon=True)
+            if discover_endpoints:
+                from .website_scanner import WebsiteScanner
+                scanner = WebsiteScanner(self, task['id'], project_id, start_url, max_pages, max_requests, max_depth, check_cors, cancel)
+                thread = threading.Thread(target=scanner.run, daemon=True)
+            else:
+                thread = threading.Thread(target=self._run, args=(task['id'], project_id, start_url, max_pages, cancel, render_public), daemon=True)
             thread.start()
         return self.app.tasks.describe(task)
 
@@ -332,8 +356,10 @@ class WebsiteAudit:
             raise ValueError('Website audit not found.')
         project = self.app.policy.project(task['project_id'])
         result = task.get('result', {})
+        from .scan_summary import markdown
         lines = [f"# Website audit — {project['name']}", '',
                  f"Task: `{task['id']}`", f"Status: **{task.get('status','unknown')}**", '',
+                 markdown(result, task.get('status', 'unknown')), '',
                  '## Scope and execution',
                  'Only explicitly marked read-only GET paths are examined via the verified policy gateway.',
                  f"Pages observed: {len(result.get('pages', []))}",
@@ -374,6 +400,21 @@ class WebsiteAudit:
             lines += ['', '## Public assets observed', 'Static API counts are review aids, not vulnerabilities. No source-map URLs or inferred endpoints were probed.']
             for asset in result['assets']:
                 lines.append(f"- HTTP {asset['status']} `{asset['path']}` — captured {asset['captured_characters']} characters; truncated: {asset['truncated']}; indicators: {asset['indicators']}; evidence: {', '.join(asset['evidence_ids'])}")
+        if result.get('discovery_enabled'):
+            lines += ['', '## Discovered routes and endpoints',
+                      'Methods and parameters come from observed links, forms, scripts and API schemas. Skipped endpoints were not requested.']
+            for row in result.get('endpoints', []):
+                path = str(row['url']).replace('`', '')
+                params = ', '.join(str(p.get('name', '')) for p in row.get('parameters', []))
+                refs = list(dict.fromkeys(row.get('evidence_ids', []) + [eid for source in row.get('sources', []) for eid in source.get('evidence_ids', [])]))
+                lines.append(f"- {row['method']} `{path}` — {row['status']}; {row.get('skip_reason', row.get('response_status', ''))}; parameters: {params or 'none observed'}; evidence: {', '.join(refs)}")
+            lines += ['', '## Executed checks']
+            for check in result.get('checks', []):
+                lines.append(f"- {check['name']} `{str(check['url']).replace('`', '')}` — {check['outcome']}; evidence: {', '.join(check['evidence_ids'])}")
+            lines += ['', '## Scan coverage', str(result.get('summary', '')), 'Limits: ' + str(result.get('limits', {})),
+                      'Budget reached: ' + str(result.get('limited', False)),
+                      'Dynamic JavaScript expressions, schema path templates and requests needing input remain unresolved.',
+                      'Authentication, account isolation, payment rules and write operations need supplied accounts and application-specific tests.']
         lines += ['', '## Limitations',
                   'This is a read-only surface review, not an authenticated penetration test.',
                   'Checkout, cart mutations, payments, unknown GET paths, redirects, queries and active exploit probes are not executed.',
@@ -384,6 +425,9 @@ class WebsiteAudit:
         return {'filename': f"website-audit-{id[-8:]}.md", 'content':'\n'.join(lines)+'\n'}
 
     def dispatch(self, method, params):
+        if method == 'website.audit.endpoints':
+            self.app.policy.project(params['project_id'])
+            return self.store.list('web_endpoint', project_id=params['project_id'])[:800]
         if method == 'website.audit.report': return self.report(params['id'])
         if method == 'website.audit.start': return self.start(**params)
         if method == 'website.audit.stop': return self.cancel(params['id'])

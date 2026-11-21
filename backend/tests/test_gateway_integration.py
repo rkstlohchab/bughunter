@@ -36,6 +36,10 @@ def gateway(tmp_path):
                 return
             if self.path == "/api/page":
                 body = b'<html><title>Owned shop</title><form action="/api/cart" method="POST"><input name="quantity" value="1"><button>Update cart</button></form></html>'
+            elif self.path == '/api/discovery':
+                body = b'<html><script src="/api/public/discover.js"></script><form action="/api/cart" method="POST"></form><a href="/excluded">Excluded</a></html>'
+            elif self.path == '/api/public/discover.js':
+                body = b'fetch("/api/products"); axios.post("/api/cart");'
             elif self.path == '/api/public-page':
                 body = b'<html><title>Public fixture</title><body><div id="output"></div><script type="module" src="/api/public/a.js"></script><link rel="modulepreload" href="/api/public/b.js"><script>fetch("/api/cart",{method:"POST"});fetch("/excluded");</script></body></html>'
             elif self.path == '/api/public/a.js':
@@ -46,7 +50,10 @@ def gateway(tmp_path):
                 body = json.dumps({"method": self.command, "path": self.path}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Type", "text/html" if self.path in {"/api/page", '/api/public-page'} else 'application/javascript' if self.path.endswith('.js') else "application/json")
+            self.send_header("Content-Type", "text/html" if self.path in {"/api/page", '/api/public-page', '/api/discovery'} else 'application/javascript' if self.path.endswith('.js') else "application/json")
+            if self.path == '/api/products' and self.headers.get('Origin'):
+                self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
+                self.send_header('Access-Control-Allow-Credentials', 'true')
             self.end_headers()
             self.wfile.write(body)
         def do_POST(self):
@@ -80,6 +87,42 @@ def send_claim(policy, client, origin, path="/api/products"):
     action, ticket = policy._claim(action["id"])
     result = client.get(origin+path, headers={APP_HEADER:ticket})
     return action, ticket, result
+
+
+def test_website_scan_sends_real_gets_and_records_routes_and_cors_receipts(gateway):
+    from types import SimpleNamespace
+    from bughunter.autopilot import Autopilot
+    from bughunter.chat import ChatService
+    from bughunter.reports import ReportService
+    from bughunter.website_audit import WebsiteAudit
+    store, policy, tools, _, origin, hits = gateway
+    project = policy.project('p')
+    policy.save_project({**project, 'read_only_paths': ['/api/*'], 'max_requests': 40})
+    tools.gateway_verify_direct()
+    app = SimpleNamespace(store=store, policy=policy, tools=tools, reports=ReportService(store), settings=SimpleNamespace(get=lambda: {}))
+    app.tasks = SimpleNamespace(app=app, describe=lambda row: row)
+    audit = WebsiteAudit(app)
+    app.website_audit, app.autopilot = audit, Autopilot(app)
+    chat = ChatService(store, app.settings, tasks=app.tasks)
+    session = chat.dispatch('chat.website_scan', {'message': '/scan ' + origin + '/api/discovery', 'project_id': 'p',
+        'request_id': 'local_gateway_scan_001'})
+    task = store.get('work_task', session['task_id'])
+    assert task['scan_options']['discover_endpoints'] is True
+    assert task['scan_options']['max_pages'] == 60 and task['scan_options']['max_requests'] == 120
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        done = store.get('work_task', task['id'])
+        if done['status'] in {'completed', 'failed', 'cancelled'}:
+            break
+        time.sleep(.05)
+    assert done['status'] == 'completed', done.get('error')
+    rows = {(row['method'], row['path']): row for row in done['result']['endpoints']}
+    assert rows['GET', '/api/products']['status'] == 'observed'
+    assert rows['POST', '/api/cart']['status'] == 'skipped'
+    assert all(hit[0] == 'GET' for hit in hits)
+    assert '/excluded' not in [hit[1] for hit in hits] and '/api/cart' not in [hit[1] for hit in hits]
+    assert any(issue['kind'] == 'cors' for issue in done['result']['observations'])
+    assert all(store.get('traffic', eid)['trusted_observation'] for check in done['result']['checks'] for eid in check['evidence_ids'])
 
 
 def test_gateway_requires_ticket_and_records_real_evidence(gateway):

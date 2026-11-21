@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ClipboardCopy, FileText, RefreshCw, Play, ShieldCheck, Square } from 'lucide-react';
+import { ClipboardCopy, FileText, Play, ShieldCheck, Square } from 'lucide-react';
 import { asList, rpc } from './api';
 import type { RecordData as Row } from './api';
 import { Button } from './components';
+import PentagiFlowHistory from './PentagiFlowHistory';
+import PentagiScanLauncher from './PentagiScanLauncher';
 
 type ModelChoice = { provider: string; model: string; kind: string; local_only: boolean; ready: boolean };
-type Connection = { configured: boolean; origin: string; detail: string; read_only: boolean; ai: ModelChoice };
 type Plan = { prompt: string; methodology: { id: string; title: string; reference: string; checks: string[]; tbhm_sections?: { id: string }[] }[] };
 type Profile = { id: string; label: string; goal: string };
 type Coverage = { summary: { roles_native: number; roles_total: number; functions_native: number; functions_total: number; tools_available: number; tools_total: number; all_functions_native: boolean } };
@@ -19,10 +20,9 @@ const TBHM_STATUS: Record<string, string> = { todo: 'to do', in_progress: 'in pr
 const TBHM_TONE: Record<string, string> = { in_progress: 'rt-busy', no_findings: 'rt-ok', findings: 'rt-bad' };
 
 export default function PentagiBridgePanel() {
-  const [connection, setConnection] = useState<Connection | null>(null);
+  const [model, setModel] = useState<ModelChoice | null>(null);
   const [projects, setProjects] = useState<Row[]>([]);
   const [selectedProject, setSelectedProject] = useState('');
-  const [flows, setFlows] = useState<Row[]>([]);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,9 +35,9 @@ export default function PentagiBridgePanel() {
   const [tbhm, setTbhm] = useState<TbhmOutline | null>(null);
 
   useEffect(() => {
-    void Promise.all([rpc<Connection>('pentagi.status'), rpc<Row[]>('projects.list')])
-      .then(([status, list]) => {
-        setConnection(status);
+    void Promise.all([rpc<ModelChoice>('pentagi.selected_model'), rpc<Row[]>('projects.list')])
+      .then(([selection, list]) => {
+        setModel(selection);
         const available = asList(list).filter(item => Boolean(item.authorization) && Array.isArray(item.scope) && item.scope.length > 0);
         setProjects(available);
         setSelectedProject(current => current || String(available[0]?.id || ''));
@@ -80,13 +80,6 @@ export default function PentagiBridgePanel() {
   async function stopPentest() {
     if (!flowId) return; setBusy(true);
     try { setFlow(await rpc<FlowStatus>('pentest.stop', { flow_id: flowId })); } catch (err) { setError(String(err)); } finally { setBusy(false); }
-  }
-
-  async function loadFlows() {
-    setError(''); setBusy(true);
-    try { setFlows(await rpc<Row[]>('pentagi.flows')); }
-    catch (err) { setError(String(err)); }
-    finally { setBusy(false); }
   }
 
   async function buildPlan() {
@@ -146,17 +139,14 @@ export default function PentagiBridgePanel() {
       </div>
     </div>
     <p className="muted">
-      {connection?.ai?.ready
-        ? 'Selected BugHunter AI: ' + connection.ai.provider + ' / ' + connection.ai.model +
-          ' (' + connection.ai.kind + (connection.ai.local_only ? ', local-only' : '') + ').'
+      {model?.ready
+        ? 'Selected BugHunter AI: ' + model.provider + ' / ' + model.model +
+          ' (' + model.kind + (model.local_only ? ', local-only' : '') + ').'
         : 'Select a model in BugHunter Settings first.'}
       {' '}Uses the existing subscription login, local inference server, or saved cloud API key.
     </p>
     <p className="muted">
-      {connection?.configured
-        ? 'External PentAGI flow history connected at ' + connection.origin + '.'
-        : 'External PentAGI is optional; flow review requires its own API connection.'}
-      {' '}BugHunter-native investigation uses the existing request approval gateway.
+      BugHunter-native investigation uses the existing request approval gateway.
     </p>
     <div className="cart-audit-actions">
       <label htmlFor="pentagi-project">Project</label>
@@ -165,9 +155,8 @@ export default function PentagiBridgePanel() {
         {!projects.length && <option value="">No scoped project available</option>}
         {projects.map(item => <option key={String(item.id)} value={String(item.id)}>{String(item.name || item.id)}</option>)}
       </select>
-      <Button icon={Play} disabled={!selectedProject || !connection?.ai?.ready || busy || Boolean(nativeRun)} onClick={() => void startNativeInvestigation()}>Run with selected BugHunter AI</Button>
+      <Button icon={Play} disabled={!selectedProject || !model?.ready || busy || Boolean(nativeRun)} onClick={() => void startNativeInvestigation()}>Run with selected BugHunter AI</Button>
       <Button icon={FileText} disabled={!selectedProject || busy} onClick={() => void buildPlan()}>Preview Haddix + commerce plan</Button>
-      <Button icon={RefreshCw} disabled={!connection?.configured || busy} onClick={() => void loadFlows()}>Read PentAGI flows</Button>
     </div>
     {error && <p role="alert" className="conversation-error">{error}</p>}
     {nativeRun && <p role="status">BugHunter investigation {String(nativeRun.id)} started with {String(nativeRun.provider)} / {String(nativeRun.model)}. Monitor it in the existing Runs/Approvals workspace.</p>}
@@ -193,13 +182,8 @@ export default function PentagiBridgePanel() {
         </div>)}
       </details>
     </div>}
-    {flows.length > 0 && <div aria-label="Existing PentAGI flows">
-      <h3>Recent PentAGI flows</h3>
-      <ul>{flows.map((flow, index) =>
-        <li key={String(flow.id || index)}>
-          {String(flow.title || 'Untitled flow')} — {String(flow.status || 'unknown')}
-        </li>)}</ul>
-    </div>}
+    <PentagiFlowHistory />
+    <PentagiScanLauncher projectId={selectedProject} scope={projects.find(item => String(item.id) === selectedProject)?.scope || []} />
     <p className="muted">
       Reference: <a href="https://github.com/jhaddix/tbhm" target="_blank" rel="noreferrer">The Bug Hunter's Methodology</a>.
       The native investigation reuses BugHunter settings. External PentAGI is a separate engine and requires independent model configuration.

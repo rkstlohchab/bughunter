@@ -125,21 +125,19 @@ def test_chat_catalog_loads_full_connected_api_list_and_refreshes_on_request(tmp
     finally:app.shutdown()
 
 
-def test_claude_recommendations_merge_all_documented_versions_including_fable_5_2(tmp_path,monkeypatch):
+def test_claude_catalog_contains_only_provider_reported_versions(tmp_path,monkeypatch):
     import bughunter.provider_models as module
     monkeypatch.setattr(module,'claude_status',lambda:{'subscription_ready':True})
     monkeypatch.setattr(module.shutil,'which',lambda _: '/fixture/claude')
-    # The CLI recommendation list can still point its Fable row to 5.1.
+    # Do not inject version guesses into a provider's live catalog.
     monkeypatch.setattr(module.subprocess,'run',lambda *args,**kwargs:SimpleNamespace(returncode=0,stdout=json.dumps({'type':'control_response','response':{'subtype':'success','response':{'models':[{'value':'claude-fable-5-1[1m]','resolvedModel':'claude-fable-5-1','supportsEffort':True,'supportedEffortLevels':['low','medium','high','xhigh','max']}]}}})))
     store=Store(tmp_path);catalog=ProviderModels(store).discover('claude_code')
     ids=[row['id'] for row in catalog['models']];assert len(ids)==len(set(ids))
-    for model in ['claude-fable-5-2','claude-fable-5-1','claude-fable-5','claude-opus-4-8','claude-sonnet-5']:
-        assert model in ids
-    fable=next(row for row in catalog['models'] if row['id']=='claude-fable-5-2')
+    assert ids==['claude-fable-5-1']
+    fable=catalog['models'][0]
     assert fable['effort']['levels']==['low','medium','high','xhigh','max']
-    assert fable['effort']['default']=='medium' and fable['effort']['source']=='documented'
-    assert 'depends on your plan' in fable['detail']
-    assert validate('claude_code','claude-fable-5-2','xhigh',store)=='xhigh'
+    assert fable['effort']['source']=='provider_catalog'
+    assert validate('claude_code','claude-fable-5-1','xhigh',store)=='xhigh'
 
 
 def test_claude_explicit_provider_effort_caps_override_the_version_catalog():

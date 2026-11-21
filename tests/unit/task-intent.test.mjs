@@ -13,6 +13,18 @@ const compiled = ts.transpileModule(source, {
 const moduleContext = { exports: {} };
 vm.runInNewContext(compiled.outputText, moduleContext);
 const { classifyTask } = moduleContext.exports;
+const { wantsWebsiteScan } = moduleContext.exports;
+for (const [message, expected] of [
+  ['/scan https://owned.example.test/', true],
+  ['Crawl website routes and endpoints at https://owned.example.test/', true],
+  ['Explain how websites crawl https://owned.example.test/', false],
+  ['Scan https://owned.example.test/ with PentAGI', false],
+  ['Find memory mappings for my program', false],
+]) {
+  test(`native website discovery routing: ${JSON.stringify(message)}`, () => {
+    assert.equal(wantsWebsiteScan(message), expected);
+  });
+}
 
 for (const [message, intent] of [
   ['Explain how a pointer works', 'chat'],

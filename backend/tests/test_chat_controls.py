@@ -8,6 +8,7 @@ import pytest
 
 from bughunter.app import Application
 from bughunter.policy import scope_hash
+from bughunter.store import Store
 
 
 @pytest.fixture
@@ -15,6 +16,39 @@ def app(tmp_path):
     instance = Application(tmp_path, primary=False)
     yield instance
     instance.shutdown()
+
+
+def test_primary_startup_enables_new_work_after_each_exit_without_replaying_tasks(tmp_path):
+    store=Store(tmp_path)
+    store.set_setting('emergency_stop',True)
+    store.set_setting('stop_generation',4)
+    task=store.put('work_task',{'kind':'website_audit','status':'running','events':[]})
+    run=store.put('run',{'status':'running','events':[]})
+    source=store.put('source',{'status':'cancelled','media_control':'cancel','title':'Stopped course'})
+    for expected_generation in (5,6):
+        desktop=Application(tmp_path)
+        try:
+            assert desktop.store.setting('emergency_stop') is False
+            assert desktop.store.setting('stop_generation')==expected_generation
+            assert desktop.store.get('work_task',task['id'])['status']=='interrupted'
+            assert desktop.store.get('run',run['id'])['status']=='paused'
+            assert desktop.store.get('source',source['id'])['status']=='cancelled'
+            assert not desktop.website_audit._active
+            desktop.dispatch('system.stop',{})
+            assert desktop.store.setting('emergency_stop') is True
+            # Reset fixture generation to isolate the next desktop lifetime.
+            desktop.store.set_setting('stop_generation',expected_generation)
+        finally:desktop.shutdown()
+
+
+def test_secondary_backend_does_not_clear_the_desktop_stop_latch(app,tmp_path):
+    app.store.set_setting('emergency_stop',True)
+    generation=app.store.setting('stop_generation',0)
+    secondary=Application(tmp_path,primary=False)
+    try:
+        assert secondary.store.setting('emergency_stop') is True
+        assert secondary.store.setting('stop_generation',0)==generation
+    finally:secondary.shutdown()
 
 
 def test_stop_latches_before_cancellation_and_continues_after_one_failure(app, monkeypatch):
@@ -100,8 +134,8 @@ def test_task_start_requires_review_of_current_scope_and_reports_once(app, monke
     session=app.chat.task_start({**args,'approved':True,'expected_scope':scope_hash(project)})
     assert len(calls)==1 and calls[0]['max_pages']==3
     result=app.chat.task_result({'id':session['id'],'task_id':session['task_id']})
-    assert 'No vulnerability was automatically confirmed' in result['messages'][-1]['content']
-    assert 'traffic_fixture' in result['messages'][-1]['content']
+    assert 'No exploitable vulnerability was demonstrated' in result['messages'][-1]['content']
+    assert '1 URLs checked' in result['messages'][-1]['content']
     again=app.chat.task_result({'id':session['id'],'task_id':session['task_id']})
     assert again['messages']==result['messages']
     with pytest.raises(ValueError,match='does not belong'):

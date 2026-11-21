@@ -438,9 +438,9 @@ class Autopilot:
                 raise ValueError('Confirm authorization for the current website and paths first.')
             # Existing audit service revalidates the project/scope/transport on EVERY request.
             pages=params.get('max_pages',12)
-            if type(pages) is not int or not 1<=pages<=30:
-                raise ValueError('Website reviews support 1–30 pages.')
-            return self.app.website_audit.start(project_id=project, approved=True, max_pages=pages, render_public=params.get('render_public',False))
+            return self.app.website_audit.start(project_id=project, approved=True, max_pages=pages, render_public=params.get('render_public',False),
+                discover_endpoints=params.get('discover_endpoints',False), check_cors=params.get('check_cors',False),
+                max_requests=params.get('max_requests',80), max_depth=params.get('max_depth',4), seed_url=params.get('seed_url'))
         task=self._record(project,text,mode)
         try:
             if mode == 'knowledge_check':
