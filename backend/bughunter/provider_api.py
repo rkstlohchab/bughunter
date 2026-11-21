@@ -15,6 +15,7 @@ import json
 import re
 import urllib.request
 import urllib.error
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 from typing import Any
 
 
@@ -26,6 +27,7 @@ def _base_url(settings: dict) -> str:
         "openai": "https://api.openai.com/v1",
         "deepseek": "https://api.deepseek.com/v1",
         "gemini":"https://generativelanguage.googleapis.com/v1beta/openai",
+        "hinoki": HINOKI_BASE_URL,
         "crucible": "http://127.0.0.1:8080/v1",
     }
     if not base:
@@ -115,6 +117,9 @@ def single_tool_turn(*, provider_cfg: dict, transcript: list[dict],
     from .conversation_memory import compact_messages
     budget=8000 if provider in LOCAL_PROVIDERS else 60000
     systems=[dict(m) for m in transcript if m.get('role')=='system']
+    if tool_specs and systems:
+        from .testing_capabilities import add_testing_context
+        systems[0]['content'] = add_testing_context(str(systems[0].get('content', '')))
     if provider in LOCAL_PROVIDERS:
         systems=systems[:1]+systems[-2:] if len(systems)>3 else systems
         for index,item in enumerate(systems):

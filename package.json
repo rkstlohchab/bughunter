@@ -12,7 +12,13 @@
     "desktop:build": "tauri build --bundles app",
     "test:ui": "playwright test",
     "test:routing": "node --test tests/unit/task-intent.test.mjs",
-    "setup:mac": "bash setup-mac.sh"
+    "setup:mac": "bash setup-mac.sh",
+    "artex:setup": "python3 scripts/artex.py setup",
+    "artex:up": "python3 scripts/artex.py up",
+    "artex:down": "python3 scripts/artex.py down",
+    "artex:status": "python3 scripts/artex.py status",
+    "artex:logs": "python3 scripts/artex.py logs",
+    "artex:check": "python3 scripts/artex.py check"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.3.0",

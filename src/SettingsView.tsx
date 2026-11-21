@@ -5,6 +5,7 @@ import VoiceSettings from './VoiceSettings';
 import MemorySettings from './MemorySettings';
 import PluginsSettings from './PluginsSettings';
 import ModelEffort from './ModelEffort';
+import HinokiHelp from './HinokiHelp';
 import type {ModelOption} from './ModelEffort';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, CheckCircle2, CircleAlert, CircleDot, KeyRound, Monitor, Moon, Network, ShieldCheck, Sun, Wrench } from 'lucide-react';
@@ -177,6 +178,7 @@ export default function SettingsView({ perform, busy, revision, system, onSystem
         <form onSubmit={e => { e.preventDefault(); void save(false); }}>
           {selected && <p className="muted settings-mode-note">Selected: {selected.name}</p>}
           {isSubscription(provider) && <p className="settings-mode-note">{provider === 'codex' ? <>Uses your ChatGPT sign-in in Codex. To connect another account, run <code>codex login</code> in Terminal, then refresh models. Your plan’s usage limits apply.</> : provider==='gemini_cli'?<>Uses your Google account through Gemini CLI. Sign in to <code>gemini</code> with your Google AI Pro account, then refresh. API-key access has separate quota and billing.</>: <>Uses your Claude Code sign-in. Run <code>claude auth login</code> if you have not connected it.</>}</p>}
+          {provider === 'hinoki' && <HinokiHelp/>}
           <Field label="Model" hint="Choose from the models this connection reports.">
             <select aria-label="Model" value={customModel ? '__custom__' : settings.model || ''} onChange={e => {if (e.target.value === '__custom__') setCustomModel(true); else {setCustomModel(false); setSettings({...settings, model:e.target.value, reasoning_effort:'',pricing_confirmed: false});}}} required>
               <option value="" disabled>{loadingModels ? 'Loading models…' : 'Choose a model'}</option>

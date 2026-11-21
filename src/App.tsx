@@ -25,7 +25,7 @@ import { KnowledgeTransfer, SourceLearning, isActivePassage } from './Learning';
 import SourceProgress from './SourceProgress';
 import SourceControls from './SourceControls';
 import GameLab from './GameLab';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {useLiveSources} from './useLiveSources';
 import type { FormEvent } from 'react';
 import { AppWindow, Cpu, Activity, ArrowDownToLine, ArrowUpRight, BookOpen, Check, CircleHelp, Code2, FileText, FlaskConical, FolderOpen, GitFork, Hexagon, ListChecks, LoaderCircle, MessageSquare, Moon, Network, PanelLeftClose, PanelLeftOpen, Play, Plus, RefreshCw, Search, Settings2, ShieldCheck, Sun, Target, Trash2, Upload, X } from 'lucide-react';
@@ -33,7 +33,8 @@ import type { LucideIcon } from 'lucide-react';
 import { asList, fileBase64, httpText, pretty, rpc } from './api';
 import type { RecordData as Row } from './api';
 
-type Page = 'Chat' | 'Overview' | 'Library' | 'Methods' | 'Knowledge graph' | 'Targets' | 'Traffic' | 'Tests' | 'Approvals' | 'Findings' | 'Settings' | 'Team' | 'CE bridge' | 'Training lab' | 'Tor research' | 'Prompt editor' | 'Mac control' | 'Forge' | 'Operator' | 'Timeline' | 'Assets' | 'Vault' | 'GameLab';
+type Page = 'Chat' | 'Overview' | 'Library' | 'Methods' | 'Knowledge graph' | 'Targets' | 'Traffic' | 'Tests' | 'Approvals' | 'Findings' | 'Settings' | 'Team' | 'CE bridge' | 'Training lab' | 'Tor research' | 'Prompt editor' | 'Mac control' | 'Forge' | 'Operator' | 'Timeline' | 'Assets' | 'Vault' | 'GameLab' | 'ARTEX';
+const ArtexPanel = lazy(() => import('./ArtexPanel'));
 const WEB_PAGES: Page[] = ['Overview','Targets','Traffic','Tests','Approvals','Findings'];
 // Chat is home. Everything else is reachable from the top-bar quick menu or lives
 // as a background capability the AI can invoke directly.
@@ -46,6 +47,7 @@ const MAIN_PAGES: {label: 'Chat'|'Library'|'Settings'; page: Page; icon: LucideI
 const TOOL_PAGES: {label: string; page: Page; icon: LucideIcon}[] = [
  {label:'Tasks',page:'Team',icon:ListChecks},
  {label:'Web testing',page:'Overview',icon:Target},
+ {label:'Assessments',page:'ARTEX',icon:Network},
  {label:'Approvals',page:'Approvals',icon:ShieldCheck},
  {label:'Methods',page:'Methods',icon:FileText},
  {label:'Knowledge graph',page:'Knowledge graph',icon:GitFork},
@@ -57,6 +59,7 @@ const TOOL_PAGES: {label: string; page: Page; icon: LucideIcon}[] = [
  {label:'Prompt editor',page:'Prompt editor',icon:Code2},
 ];
 function pageTitle(page: Page): string {
+ if (page==='ARTEX') return 'Assessments';
  if (page==='Chat') return 'Chat';
  if (page==='Library') return 'Library';
  if (page==='Settings') return 'Settings';
@@ -189,6 +192,7 @@ export default function App() {
           {page === 'Assets' && <AssetBrowser/>}
           {page === 'Vault' && <VaultPanel/>}
           {page === 'GameLab' && <GameLab/>}
+          {page === 'ARTEX' && <Suspense fallback={<p role="status">Opening assessments…</p>}><ArtexPanel projectId={projectId} projects={data.projects} stopped={!!system.emergency_stop}/></Suspense>}
           {page === 'Library' && <><Library {...shared} data={data}/><details className="surface history-details"><summary>Export and storage</summary><KnowledgeTransfer perform={perform} busy={busy}/></details></>}
           {page === 'Knowledge graph' && <KnowledgeGraph perform={perform} revision={revision} projectId={projectId}/>}
           {page === 'Methods' && <SkillsView projectId={projectId}/>}

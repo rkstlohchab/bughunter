@@ -32,6 +32,8 @@ def needs_rebuild(output: Path) -> bool:
     ]
     sources.extend((BACKEND / "bughunter").rglob("*.py"))
     sources.extend((BACKEND / "bughunter" / "assets").rglob("*"))
+    sources.extend((BACKEND / "bughunter" / "resources").rglob("*"))
+    sources.append(ROOT / "integrations" / "artex" / "LICENSE")
     return any(f.is_file() and f.stat().st_mtime > stamp for f in sources)
 
 

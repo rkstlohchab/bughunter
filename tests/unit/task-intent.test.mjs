@@ -14,12 +14,26 @@ const moduleContext = { exports: {} };
 vm.runInNewContext(compiled.outputText, moduleContext);
 const { classifyTask } = moduleContext.exports;
 const { wantsWebsiteScan } = moduleContext.exports;
+const { wantsWebsiteGuidance } = moduleContext.exports;
+for (const [message, expected] of [
+  ['Guide me through testing my website', true],
+  ['Show me how to audit https://owned.example.test/', true],
+  ['Test this website for me https://owned.example.test/', false],
+]) {
+  test(`website guidance intent: ${JSON.stringify(message)}`, () => assert.equal(wantsWebsiteGuidance(message), expected));
+}
 for (const [message, expected] of [
   ['/scan https://owned.example.test/', true],
   ['Crawl website routes and endpoints at https://owned.example.test/', true],
   ['Explain how websites crawl https://owned.example.test/', false],
   ['Scan https://owned.example.test/ with PentAGI', false],
   ['Find memory mappings for my program', false],
+  ['Test this website https://owned.example.test/', true],
+  ['Can you audit this website https://owned.example.test/', true],
+  ['Scan https://owned.example.test/', true],
+  ['Test the website', true],
+  ['Review this repository https://github.com/example/project', false],
+  ['How would you test https://owned.example.test/?', false],
 ]) {
   test(`native website discovery routing: ${JSON.stringify(message)}`, () => {
     assert.equal(wantsWebsiteScan(message), expected);

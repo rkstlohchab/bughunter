@@ -58,6 +58,8 @@ PentAGI flow review, Haddix-derived testing checklists, and the checkout quote r
 
 Native website crawling, route/API discovery, response checks and CORS comparisons are documented in [Website scanning](docs/website-scanning.md).
 
+Plain-language website assessments, the pinned ARTEX service, shared AI tool access, Hinoki API setup and resource limits are documented in [ARTEX and Hinoki integration](docs/artex-hinoki.md).
+
 # BugHunterClaudex
 
 A personal macOS workbench that connects cited learning materials, captured web traffic, controlled tests, and evidence reports. Built with Tauri 2, React/TypeScript, and a packaged Python backend.

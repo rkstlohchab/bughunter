@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import CodeType
 
 FAMILIES={
+ 'testing':'Integrated website assessments: native discovery, advanced planner/workers, live tool catalog, tool delegation, linked task control, evidence, graphs and reports',
  'system':'Device OS status and observed installed application metadata',
  'sources':'Library imports, extraction, citations and analysis profiles',
  'knowledge':'Cited search, corrections, graphs and exports',
@@ -29,6 +30,15 @@ EXCLUDED={'projects.create','projects.update','projects.delete','sources.delete'
  'setup.install','setup.cancel','gamelab.start_recipe','gamelab.start_fullkit','gamelab.stop_recipe',
  'gamelab.chat_start','gamelab.chat_send','gamelab.chat_stop'}
 EXAMPLES={
+ 'testing.capabilities':{},'testing.guide':{'offset':0,'limit':100},'testing.tools':{'query':'HTTP','offset':0,'limit':20},
+ 'testing.start':{'goal':'Assess this project and record evidence-backed findings','request_id':'unique_request_id'},
+ 'testing.status':{'request_id':'unique_request_id'},
+ 'testing.tasks':{},'testing.task':{'link_id':'linked_assessment_id'},
+ 'testing.resource':{'link_id':'linked_assessment_id','resource':'activity'},
+ 'testing.control':{'link_id':'linked_assessment_id','action':'pause'},
+ 'testing.delegate':{'link_id':'linked_assessment_id','tool':'key_from_testing.tools','arguments':{}},
+ 'testing.finding':{'link_id':'linked_assessment_id','finding_id':'numeric_finding_id'},
+ 'testing.export':{'link_id':'linked_assessment_id'},
  'burp.health':{},'burp.history':{},'burp.issues':{},'burp.web.review':{},'burp.audit.status':{},
  'burp.repeater.open':{'history_id':42},'burp.audit.start':{'history_id':42},'burp.audit.stop':{},
  'sources.list':{},'sources.coverage':{'source_id':'source_id'},
@@ -81,6 +91,17 @@ class HarnessActions:
         if method not in {row['method'] for row in self.catalog(query=method,limit=50)['items']}:
             raise ValueError('This action is not exposed to Chat. Choose an exact method from app_features.')
         params=dict(params or {})
+        if method.startswith('testing.'):
+            if method in {'testing.start', 'testing.status', 'testing.tasks'}:
+                if not project_id:
+                    raise ValueError('Choose a website project before using this action.')
+                if params.get('project_id') not in (None, project_id):
+                    raise ValueError('This task belongs to another project.')
+                params['project_id'] = project_id
+            elif 'link_id' in params:
+                if not project_id:
+                    raise ValueError('Choose a website project before reading assessment evidence.')
+                self.app.artex._link(params['link_id'], project_id)
         if method.startswith('burp.'):
             # Burp always acts for this task's project; the model cannot aim it elsewhere.
             params['project_id']=project_id

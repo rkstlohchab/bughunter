@@ -14,9 +14,14 @@ def start_chat_scan(chat, params):
     if not isinstance(message, str) or len(message) > 12000:
         raise ValueError('Enter /scan followed by one website URL.')
     urls = re.findall(r'https?://[^\s<>]+', message)
-    if len(urls) != 1 or not re.match(r'^(?:/scan\s+|(?:please\s+)?(?:crawl|scan|discover)\b)', message, re.IGNORECASE):
-        raise ValueError('Enter /scan followed by one website URL.')
-    target = canonical_url(urls[0])
+    if not re.match(r'^(?:/scan\s+|(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:crawl|scan|discover|test|audit|check|inspect|review)\b)', message, re.IGNORECASE):
+        raise ValueError('Describe the website test and include its URL.')
+    if not urls:
+        selected = store.get('project', params.get('project_id') or '')
+        urls = (selected or {}).get('scope', [])
+    if len(urls) != 1:
+        raise ValueError('Include one website URL, or select a project with one URL in scope.')
+    target = canonical_url(urls[0].rstrip('.,;!'))
     if urlsplit(target).query or urlsplit(urls[0]).fragment:
         raise ValueError('Use a website URL without a query or fragment.')
     request_id = params.get('request_id')
@@ -74,6 +79,19 @@ def start_chat_scan(chat, params):
                 store.put('chat', {**latest, 'project_id': None}, id=session_id)
     if not project_id:
         saved = store.put('chat', {**saved, 'project_id': None}, id=saved['id'])
+    # Share one assessment in Chat. Failure of the advanced service does not
+    # discard the native scan or silently switch to a different paid provider.
+    assessments = getattr(app, 'assessments', None)
+    combined = assessments.extend(project['id'], saved['task_id'], message, request_id) if assessments else {}
+    if combined.get('advanced') or combined.get('advanced_error'):
+        messages = list(saved.get('messages', []))
+        answer = {**messages[-1]}
+        if combined.get('advanced'):
+            answer['artex_task'] = combined['advanced']
+            answer['content'] += '\nThe advanced assessment is also running. Its evidence and progress appear here.'
+        else:
+            answer['content'] += '\nAdvanced testing could not start: ' + combined['advanced_error'] + ' Native discovery continues.'
+        saved = store.put('chat', {**saved, 'messages': [*messages[:-1], answer]}, id=saved['id'])
     store.put('website_scan_request', {'id': receipt_id, 'message': message, 'project_id': project_id,
         'conversation_id': session_id, 'scan_project_id': project['id'], 'chat_id': saved['id'], 'task_id': saved['task_id']}, id=receipt_id)
     return saved

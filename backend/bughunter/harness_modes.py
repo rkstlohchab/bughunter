@@ -12,6 +12,7 @@ READ_TOOLS.update({'game_engine_detect','game_metadata_search','game_engine_prob
 READ_TOOLS.update({'library_sources','library_search','library_read'})
 READ_TOOLS.update({'tbhm_methodology','tbhm_progress','site_monitor','route_review','pentest_flow'})
 READ_TOOLS.update({'agent_skills','agent_skill_read','rea_status','rea_tools','rea_call','rea_evidence'})
+READ_APP.update({'testing.capabilities','testing.guide','testing.tools','testing.status','testing.tasks','testing.task','testing.resource','testing.finding','testing.export'})
 
 
 def profile(store,provider,model):

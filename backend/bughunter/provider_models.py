@@ -16,10 +16,11 @@ import keyring
 from .codex_subscription import connection_status
 from .model_effort import decorate
 from .providers import LOCAL_PROVIDERS, PROVIDERS, claude_status, is_local_network_host
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 
 DEFAULT_URLS = {'openai': 'https://api.openai.com/v1', 'anthropic': 'https://api.anthropic.com',
                 'deepseek': 'https://api.deepseek.com', 'ollama': 'http://127.0.0.1:11434',
-                'gemini':'https://generativelanguage.googleapis.com/v1beta/openai'}
+                'gemini':'https://generativelanguage.googleapis.com/v1beta/openai', 'hinoki':HINOKI_BASE_URL}
 SUBSCRIPTIONS = {'claude_code', 'codex','gemini_cli'}
 
 

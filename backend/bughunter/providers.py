@@ -19,6 +19,8 @@ import httpx
 import keyring
 
 from .model_tools import ModelTools, TOOL_SPECS, STUDY_TOOL_NAMES, SOURCE_PAGE
+from .hinoki import BASE_URL as HINOKI_BASE_URL
+from .testing_capabilities import add_testing_context
 from .security import redact, redact_text
 from .store import new_id
 
@@ -44,7 +46,7 @@ def ollama_inference_options(settings, max_output):
 
 K_MAX_CUSTOM_PROMPT_CHARS = 8000
 SUBSCRIPTION_PROVIDERS = {"claude_code", "codex",'gemini_cli'}
-PROVIDERS = SUBSCRIPTION_PROVIDERS | {"anthropic","openai",'gemini',"ollama","openai_compatible","crucible","remote_ollama","deepseek"}
+PROVIDERS = SUBSCRIPTION_PROVIDERS | {"anthropic","openai",'gemini',"ollama","openai_compatible","crucible","remote_ollama","deepseek","hinoki"}
 # Providers that run on hardware you control: no API key, no per-token billing.
 # "crucible" is CrucibleLLM, an on-device OpenAI-compatible server on your iPad/iPhone.
 LOCAL_PROVIDERS = {"ollama","crucible"}
@@ -93,7 +95,7 @@ def prompt_text() -> str:
     development = Path(__file__).resolve().parents[2] / "prompts" / "research-assistant.md"
     for path in (bundled,development):
         if path.exists():
-            return path.read_text(encoding="utf-8")
+            return add_testing_context(path.read_text(encoding="utf-8"))
     raise RuntimeError("The bundled research instructions are missing. Rebuild the backend package.")
 
 
@@ -141,6 +143,7 @@ Reporting:
 
 
 TRANSCRIPT_MAX_STR = 4000
+AGENT_PROMPT = add_testing_context(AGENT_PROMPT)
 
 
 def _truncate_strings(value, limit=TRANSCRIPT_MAX_STR):
@@ -483,9 +486,9 @@ def probe_deepseek(settings: dict, provider: str, model: str) -> dict:
 
 def probe_openai_compatible(settings: dict) -> dict:
     """Check the configured self-hosted API without running inference."""
-    provider = "openai_compatible"
+    provider = settings.get('provider', 'openai_compatible')
     result = {"provider":provider, "checked":"configuration", "tool_calling":"unverified"}
-    base = str(settings.get("api_base_url") or "").rstrip("/")
+    base = str(settings.get("api_base_url") or (HINOKI_BASE_URL if provider == 'hinoki' else '')).rstrip("/")
     model = str(settings.get("model") or "")
     try:
         parsed = urlsplit(base)
@@ -551,7 +554,7 @@ def probe_provider(settings: dict) -> dict:
                 "detail":"Signed in with your Claude subscription." if ready else (status.get("message") or "Claude Code is not signed in. Run: claude auth login")}
     if provider == "remote_ollama":
         return probe_remote_ollama(settings,provider,model)
-    if provider == "openai_compatible":
+    if provider in {"openai_compatible", "hinoki"}:
         return probe_openai_compatible(settings)
     if provider == "deepseek":
         return probe_deepseek(settings,provider,model)
@@ -1258,7 +1261,7 @@ class RunManager:
         # On-device models have small context windows; reserving less output avoids
         # "prompt too long" refusals from CrucibleLLM on an 8K-token context.
         maximum_output = 1024 if provider == "crucible" else 4096
-        base = settings.get("api_base_url") or {"openai":"https://api.openai.com/v1","anthropic":"https://api.anthropic.com","ollama":"http://127.0.0.1:11434","deepseek":"https://api.deepseek.com","gemini":"https://generativelanguage.googleapis.com/v1beta/openai"}.get(provider,"")
+        base = settings.get("api_base_url") or {"openai":"https://api.openai.com/v1","anthropic":"https://api.anthropic.com","ollama":"http://127.0.0.1:11434","deepseek":"https://api.deepseek.com","gemini":"https://generativelanguage.googleapis.com/v1beta/openai","hinoki":HINOKI_BASE_URL}.get(provider,"")
         if not base:
             raise ValueError("Configure this provider's API base URL.")
         if provider == "crucible":

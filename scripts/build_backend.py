@@ -17,6 +17,8 @@ def main():
         "--paths",str(ROOT/"backend"),"--distpath",str(ROOT/"build/sidecar"),"--workpath",str(ROOT/"build/pyinstaller"),
         "--specpath",str(ROOT/"build"),"--add-data",f"{ROOT/'prompts/research-assistant.md'}:bughunter/resources"]
     command += ['--add-data', f"{ROOT/'backend/bughunter/assets/retired_prompt_hashes.json'}:bughunter/assets"]
+    command += ['--add-data', f"{ROOT/'backend/bughunter/resources/artex-hinoki.md'}:bughunter/resources"]
+    command += ['--add-data', f"{ROOT/'integrations/artex/LICENSE'}:bughunter/resources/artex"]
     references = ROOT/'backend/bughunter/assets/reference_pack'
     command += ['--add-data', f'{references}:bughunter/assets/reference_pack']
     command += ['--add-data', f"{ROOT/'backend/bughunter/assets/agent_skills'}:bughunter/assets/agent_skills"]

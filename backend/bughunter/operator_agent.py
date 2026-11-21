@@ -25,6 +25,7 @@ from typing import Any
 
 from .store import Store, new_id, now
 from .operator_tools import OperatorTools
+from .testing_capabilities import add_testing_context
 
 
 OPERATOR_BASE_PROMPT = """\
@@ -109,7 +110,7 @@ class OperatorAgent:
             "stop_generation": self.store.setting('stop_generation',0),
             "settings_snapshot": provider_snapshot or self.app.settings.get(),
             "transcript": [
-                {"role": "system", "content": context or OPERATOR_BASE_PROMPT},
+                {"role": "system", "content": add_testing_context(context or OPERATOR_BASE_PROMPT)},
                 {"role": "user", "content": prompt},
             ],
             "turns_done": 0,

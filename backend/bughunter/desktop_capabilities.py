@@ -14,4 +14,5 @@ DESKTOP_CAPABILITY_CONTEXT='''Runtime and tools of the host application:
 
 def add_desktop_capabilities(base_prompt):
     import platform
-    return base_prompt.rstrip()+'\n\n'+DESKTOP_CAPABILITY_CONTEXT+'\nCurrent host OS: '+platform.system()
+    from .testing_capabilities import add_testing_context
+    return add_testing_context(base_prompt.rstrip()+'\n\n'+DESKTOP_CAPABILITY_CONTEXT+'\nCurrent host OS: '+platform.system())

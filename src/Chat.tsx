@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, Download, History, LoaderCircle, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Paperclip, Plus, Search, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { fileBase64, rpc } from './api';
-import { wantsMappingResearch, wantsHarnessTask, gameLabPrefix, wantsGameLab, wantsWebsiteScan } from './taskIntent';
+import { wantsMappingResearch, wantsHarnessTask, gameLabPrefix, wantsGameLab, wantsWebsiteScan, wantsWebsiteGuidance } from './taskIntent';
 import { mappingActive, useMappingChat } from './useMappingChat';
 import MappingChatActivity from './MappingChatActivity';
 import GameRuntimeActivity from './GameRuntimeActivity';
@@ -13,6 +13,8 @@ import type { PentagiFlow } from './PentagiFlowHistory';
 import PentagiChatScan from './PentagiChatScan';
 import type { PentagiLaunch } from './PentagiChatScan';
 import { wantsPentagiScan } from './pentagiIntent';
+import { wantsArtex } from './artexIntent';
+import ArtexChatTask from './ArtexChatTask';
 import ChatPromptNavigator from './ChatPromptNavigator';
 import ChatTaskSetup from './ChatTaskSetup';
 import ChatModelPicker from './ChatModelPicker';
@@ -26,14 +28,15 @@ import type {ProviderInfo} from './ChatModelPicker';
 import type { RecordData as Row } from './api';
 type RecordData = Row;
 
-type ChatProps = { navigate: (page: 'Settings' | 'Team') => void; projectId?: string; projectName?: string; stopped?:boolean; initialPrompt?:{id:number;text:string}|null; onPromptConsumed?:()=>void; selectProject?:(id:string)=>Promise<void>; offline?:boolean };
-type Message = { role: 'user' | 'assistant'; content: string; run_id?: string; task_id?: string; pending?: boolean; pentagi_flows?: PentagiFlow[]; pentagi_launch?: PentagiLaunch; citations?:{title:string;url?:string;source_id?:string}[] };
+type ChatProps = { navigate: (page: 'Settings' | 'Team' | 'ARTEX') => void; projectId?: string; projectName?: string; stopped?:boolean; initialPrompt?:{id:number;text:string}|null; onPromptConsumed?:()=>void; selectProject?:(id:string)=>Promise<void>; offline?:boolean };
+type Message = { role: 'user' | 'assistant'; content: string; run_id?: string; task_id?: string; pending?: boolean; pentagi_flows?: PentagiFlow[]; pentagi_launch?: PentagiLaunch; artex_task?: Row; citations?:{title:string;url?:string;source_id?:string}[] };
 type Session = RecordData & { id: string; title: string; messages: Message[] };
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const PENTAGI_HISTORY_REQUEST = /^(?:\/pentagi\s+history|(?:please\s+)?(?:show|list|read)(?:\s+me)?\s+(?:(?:my|the|recent)\s+)?pentagi\s+(?:flow\s+history|flows))[.!?]?$/i;
 
 export default function Chat({ navigate, offline=false, projectId, projectName, stopped=false, initialPrompt, onPromptConsumed, selectProject }: ChatProps) {
   const [modeProfile,setModeProfile]=useState<ModeProfile>(defaultMode);
+  const [websiteChoice, setWebsiteChoice] = useState<'auto' | 'guide'>('auto');
   const [voiceSubmit,setVoiceSubmit]=useState(false);
   const [history, setHistory] = useState<RecordData[]>([]);
   const [session, setSession] = useState<Session | null>(null);
@@ -260,7 +263,23 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
     followLatest.current=true;
     setSending(wantsPentagiHistory ? 'pentagi_history' : pentagiScan ? 'pentagi_scan' : true); setError(''); setActiveTask(null);
     try {
-      if (wantsWebsiteScan(message)) {
+      const websiteAction = wantsWebsiteScan(message) || wantsArtex(message) || pentagiScan;
+      if (wantsWebsiteGuidance(message) || (websiteAction && (websiteChoice === 'guide' || modeProfile.execution_mode === 'plan'))) {
+        const saved = await rpc<Session>('chat.send', { id: session?.id, project_id: projectId || null,
+          message, website_guidance: true,
+          attachment_ids: attached.map(file => file.id), vision_mode: visionMode, web_search_mode: 'off' });
+        if (version !== scopeVersion.current) return;
+        setSession(saved); setText(''); setAttached([]); setSending(false); await refreshHistory(); return;
+      }
+      if (wantsArtex(message)) {
+        if (attached.length) throw new Error('Send ARTEX commands separately from attachments.');
+        const key = JSON.stringify(['artex', session?.id, projectId, message]);
+        if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
+        const saved = await rpc<Session>('chat.artex', { id: session?.id, message, project_id: projectId || null, request_id: pentagiRequest.current.id });
+        if (version !== scopeVersion.current) return;
+        setSession(saved); setText(''); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
+      }
+      if (wantsWebsiteScan(message) && (projectId || /https?:\/\//i.test(message))) {
         if (attached.length) throw new Error('Send the website scan URL separately from attachments.');
         const key = JSON.stringify(['website', session?.id, projectId, message]);
         if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
@@ -388,6 +407,7 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
   const readingPentagi = sendState === 'pentagi_history';
   const launchingPentagi = sendState === 'pentagi_scan';
   const latestPentagi = new Map(messages.flatMap((entry, index) => entry.pentagi_launch ? [[entry.pentagi_launch.id, index] as const] : []));
+  const latestArtex = [...messages].reverse().find(entry => entry.artex_task)?.artex_task;
   return <div className={`chat-shell ${historyOpen ? 'show-chat-history' : ''} ${historyCollapsed ? 'history-collapsed' : ''}`} onKeyDown={event => { if (event.key === 'Escape' && historyOpen) { event.preventDefault(); closeHistory(); } }}>
     {historyOpen && <button className="chat-history-backdrop" type="button" aria-label="Close chat history overlay" tabIndex={-1} onClick={closeHistory}/>}
     <aside id="chat-history" className="chat-side" aria-label="Saved conversations">
@@ -414,6 +434,7 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
           {messages.map((entry, i) => entry.pending ? null : <article className={`conversation-message ${entry.role}`} data-prompt-index={entry.role==='user'?i:undefined} key={i}><div className="conversation-content"><span className="conversation-author">{entry.role === 'user' ? 'You' : 'Assistant'}</span><div className="conversation-text"><ChatContent content={entry.content}/>{!!entry.pentagi_flows?.length && <PentagiFlowList flows={entry.pentagi_flows}/>} {session && entry.pentagi_launch && latestPentagi.get(entry.pentagi_launch.id) === i && <PentagiChatScan key={entry.pentagi_launch.id + entry.pentagi_launch.updated_at} sessionId={session.id} initial={entry.pentagi_launch} stopped={stopped}/>}</div>{!!entry.citations?.length && <div className="conversation-citations">{entry.citations.map((cite,j)=>/^https?:\/\//i.test(cite.url||'')?<a key={j} href={cite.url} target="_blank" rel="noreferrer">[{j+1}] {cite.title}</a>:<span key={j}>[{j+1}] {cite.title}{cite.source_id?` · ${cite.source_id}`:''}</span>)}</div>}</div></article>)}
         </div>}
         {session?.mapping_id && <MappingChatActivity controller={mapping}/>}
+        {latestArtex && <ArtexChatTask key={latestArtex.id} initial={latestArtex} stopped={stopped} onOpen={() => navigate('ARTEX')}/>}
         {taskId && !session?.harness_id && !session?.mapping_id && !messages.some(m=>(m as any).run_id===taskId) && <TaskActivity key={taskId} taskId={taskId} onOpenTasks={()=>navigate('Team')}/>}
         {(sending||working)&&<div className="chat-working" role="status"><LoaderCircle size={14} className="spin"/><span>{readingPentagi ? 'Reading PentAGI flow history…' : launchingPentagi ? 'Launching PentAGI scan…' : harness?.background===false?'Working…':'Working in background…'}</span>{((!readingPentagi && !launchingPentagi) || working) && <button type="button" className="chat-tool-btn" aria-label="Stop task" onClick={()=>void stopTask()}><Square size={14}/></button>}</div>}
         {trackingError&&<p role="status">{trackingError}</p>}
@@ -433,6 +454,11 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
         <ChatAttachments provider={activeModel.provider} model={activeModel.model} hasImages={attached.some(file=>file.has_images||file.kind==='image')} value={visionMode} onChange={setVisionMode} onConfigure={()=>navigate('Settings')} onCapability={setImageCapable}/>
         {attached.length > 0 && <div className="conversation-attachments">{attached.map(a => <div key={a.id} className="conversation-attachment ready"><Paperclip size={15}/><span>{a.title || a.filename || 'File'}</span><button type="button" aria-label="Remove" onClick={() => {setAttached(prev => prev.filter(x => x.id !== a.id));void rpc('chat.attachments.remove',{id:a.id}).catch(()=>{});}}><X size={13}/></button></div>)}</div>}
         <form className="chat-composer" onSubmit={e => { e.preventDefault(); void send(); }} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void addFiles(e.dataTransfer.files); }}>
+          {wantsWebsiteScan(text) && <div className="website-choice" role="group" aria-label="Website testing help">
+            <button type="button" aria-pressed={websiteChoice === 'guide' || modeProfile.execution_mode === 'plan'} onClick={() => setWebsiteChoice('guide')}>Guide me</button>
+            <button type="button" aria-pressed={websiteChoice === 'auto' && modeProfile.execution_mode !== 'plan'} disabled={modeProfile.execution_mode === 'plan'} onClick={() => setWebsiteChoice('auto')}>Run for me</button>
+            <small>{websiteChoice === 'guide' || modeProfile.execution_mode === 'plan' ? 'Explain the steps without starting a test.' : 'Start testing and show progress and evidence here.'}</small>
+          </div>}
           <textarea aria-label="Message" rows={1} maxLength={12000} value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} placeholder={sending ? 'Working…' : 'Message the agent…'} disabled={stopped}/>
           <div className="chat-composer-footer">
             <div className="chat-model-controls" aria-label="Chat model and effort">

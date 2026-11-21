@@ -12,6 +12,7 @@ import keyring
 import httpx
 from urllib.parse import urlsplit
 from .providers import PROVIDERS, LOCAL_PROVIDERS, SELF_HOSTED_PROVIDERS, SUBSCRIPTION_PROVIDERS, is_local_network_host, ollama_inference_options
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 
 SERVICE = 'BugHunterClaudex-ModelRoutes'
 TRANSIENT_HTTP = {408, 429, 500, 502, 503, 504}
@@ -200,6 +201,7 @@ def request_chat(candidate, messages, system, max_output, estimated_input):
         'ollama':'http://127.0.0.1:11434','openai':'https://api.openai.com/v1',
         'anthropic':'https://api.anthropic.com','deepseek':'https://api.deepseek.com',
         'gemini':'https://generativelanguage.googleapis.com/v1beta/openai',
+        'hinoki':HINOKI_BASE_URL,
     }.get(provider, '')
     if not base:
         raise ValueError('The model base URL is missing.')

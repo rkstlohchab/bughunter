@@ -11,6 +11,7 @@ export const AI_PROVIDERS: Record<Category, {id: string; name: string; detail: s
     {id:'gemini_cli',name:'Google AI subscription',detail:'Google AI Pro / Ultra through Gemini CLI'},
   ],
   api: [
+    {id: 'hinoki', name: 'Hinoki Offensive One', detail: 'Cyber model API · main AI and all app tools'},
     {id: 'openai', name: 'OpenAI API', detail: 'Separate API billing'},
     {id: 'anthropic', name: 'Anthropic API', detail: 'Separate API billing'},
     {id:'gemini',name:'Gemini API',detail:'AI Studio key · separate API quota and billing'},

@@ -1,12 +1,20 @@
 /** Small, deterministic UI router. This proposes workflows; it never executes a tool. */
 export type TaskIntent = 'chat' | 'website' | 'cart' | 'memory' | 'agents' | 'research';
 
-/** Open native website discovery setup before model-driven task routing. */
+/** Website requests use the integrated assessment without requiring a command. */
 export function wantsWebsiteScan(message: string): boolean {
   const text = message.trim();
+  if (/\b(?:pentagi|artex|repository|repo|codebase)\b|\bsource code\b/i.test(text) || /^(?:how|why|what|where|when|explain|describe|tell me|is it|does it)\b/i.test(text)) return false;
+  const action = /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:crawl|scan|discover|test|audit|check|inspect|review)\b/i.test(text);
   return /^\/scan\s+https?:\/\/\S+$/i.test(text)
-    || /^(?:please\s+)?(?:crawl|scan|discover)\b/i.test(text) && /https?:\/\//i.test(text)
-      && /\b(?:website|routes?|endpoints?)\b/i.test(text) && !/\bpentagi\b/i.test(text);
+    || action && (/https?:\/\//i.test(text) || /\b(?:website|site|web app|routes?|endpoints?)\b/i.test(text));
+}
+
+/** Guidance requests stay on the text-and-Library path and never launch tests. */
+export function wantsWebsiteGuidance(message: string): boolean {
+  const text = message.trim();
+  return /^(?:please\s+)?(?:guide\b|teach\b|walk me\b|show me how\b|help me understand\b|how (?:do|can|should)\b)/i.test(text)
+    && /\b(?:websites?|sites?|testing|tests?|scan|audit|assessment|artex)\b|https?:\/\//i.test(text);
 }
 
 /** Open the cited mapping workflow; execution still requires a selected native process. */

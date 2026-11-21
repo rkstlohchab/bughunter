@@ -31,6 +31,9 @@ from .model_routing import ModelRoutes
 from .research import WebResearch
 from .commerce_audit import CommerceAudit
 from .pentagi_bridge import PentagiBridge
+from .artex_bridge import ArtexBridge
+from .testing_service import AssessmentService
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 from .tbhm import TbhmService
 from .site_monitor import SiteMonitor
 from .route_review import RouteReview
@@ -119,6 +122,8 @@ class Application:
         self.investigation_p10 = InvestigationP10(self)
         self.commerce = CommerceAudit(self)
         self.pentagi = PentagiBridge(self)
+        self.artex = ArtexBridge(self)
+        self.assessments = AssessmentService(self)
         self.tbhm = TbhmService(self)
         self.site_monitor = SiteMonitor(self)
         self.route_review = RouteReview(self)
@@ -308,6 +313,10 @@ class Application:
             return self.website_audit.dispatch(method,p)
         if method.startswith('pentagi.'):
             return self.pentagi.dispatch(method, p)
+        if method.startswith('artex.'):
+            return self.artex.dispatch(method, p)
+        if method.startswith('testing.'):
+            return self.assessments.dispatch(method, p)
         if method.startswith('tbhm.'):
             return self.tbhm.dispatch(method, p)
         if method.startswith('monitor.'):
@@ -393,6 +402,9 @@ class Application:
             return source
         if method == "settings.get":
             return self.settings.get()
+        if method == 'settings.hinoki':
+            from .hinoki import info
+            return info()
         if method == "settings.memory_bridge":
             # This desktop-only RPC is used to provision the native bridge in memory.
             # Never persist, log, or include its credentials in task traces.
@@ -400,10 +412,10 @@ class Application:
             configured = self.settings.get()
             provider = str(configured.get('provider') or '')
             model = str(configured.get('model') or '').strip()
-            if provider not in {'ollama', 'remote_ollama', 'openai_compatible', 'openai', 'deepseek'}:
+            if provider not in {'ollama', 'remote_ollama', 'openai_compatible', 'openai', 'deepseek', 'hinoki'}:
                 return {'supported': False, 'reason': 'This memory helper requires an OpenAI-compatible chat API. Select Kaggle/custom AI, Ollama, OpenAI, or DeepSeek in Settings.'}
             defaults = {'ollama':'http://127.0.0.1:11434/v1', 'openai':'https://api.openai.com/v1',
-                        'deepseek':'https://api.deepseek.com/v1'}
+                        'deepseek':'https://api.deepseek.com/v1', 'hinoki':HINOKI_BASE_URL}
             base = (str(configured.get('api_base_url') or '') or defaults.get(provider, '')).rstrip('/')
             if not base:
                 return {'supported':False,'reason':'Your AI server address is missing in Settings.'}
@@ -417,7 +429,7 @@ class Application:
                 secret = keyring.get_password('BugHunterClaudex',provider) or '' if provider != 'ollama' else ''
             except Exception:
                 secret = ''
-            if provider in {'openai','deepseek','remote_ollama'} and not secret:
+            if provider in {'openai','deepseek','remote_ollama','hinoki'} and not secret:
                 return {'supported':False,'reason':'Save the connection key in Settings first.'}
             return {'supported':True,'base_url':base,'model':model,'api_key':secret or 'local',
                     'system_prompt':str(configured.get('custom_system_prompt') or '')[:12000]}
@@ -532,6 +544,7 @@ class Application:
                    "models": []},
         "deepseek": {"label": "DeepSeek", "kind": "api",
                      "models": []},
+        "hinoki": {"label": "Hinoki Offensive One", "kind": "api", "models": []},
         "ollama": {"label": "Local model (Ollama)", "kind": "local", "models": []},
         "remote_ollama": {"label": "Remote Ollama", "kind": "api", "models": []},
         "openai_compatible": {"label": "Kaggle / custom model", "kind": "api", "models": []},
@@ -571,7 +584,7 @@ class Application:
                 models = ollama_models or meta["models"]
                 ready = ollama_running and bool(models)
                 needs = "" if ready else ("Start Ollama and pull a model." if not models else "Start Ollama from Settings.")
-            elif provider in {"anthropic", "openai",'gemini', "deepseek", "remote_ollama", "openai_compatible"}:
+            elif provider in {"anthropic", "openai",'gemini', "deepseek", "hinoki", "remote_ollama", "openai_compatible"}:
                 ready = bool(creds.get(provider))
                 needs = "" if ready else "Add an API key in Settings."
             elif provider == "crucible":
@@ -625,11 +638,11 @@ class Application:
             # A provider credential must never follow a custom endpoint from the
             # previously selected provider.
             patch['api_base_url'] = profile.get('api_base_url', '')
-            if provider in {'anthropic', 'openai', 'deepseek','gemini'}:
+            if provider in {'anthropic', 'openai', 'deepseek','gemini','hinoki'}:
                 patch['pricing_confirmed'] = bool(profile.get('pricing_confirmed')) and profile.get('model') == model
         from .providers import LOCAL_PROVIDERS as _LOCAL, SELF_HOSTED_PROVIDERS as _SELF
         patch['local_only'] = provider in _LOCAL
-        if provider in {'anthropic', 'openai', 'deepseek','gemini'} and model != settings.get('model'):
+        if provider in {'anthropic', 'openai', 'deepseek','gemini','hinoki'} and model != settings.get('model'):
             patch['pricing_confirmed'] = bool(profile.get('pricing_confirmed')) and profile.get('model') == model
         if provider in {"claude_code", "codex",'gemini_cli'} or provider in _LOCAL or provider in _SELF:
             patch["pricing_confirmed"] = True
@@ -664,6 +677,7 @@ class Application:
         attempt('requests', self.policy.stop)
         attempt('game runtime',self.game_runtime.stop)
         attempt('chat and desktop harness',self.harness.stop_all)
+        errors.extend(self.artex.pause_all())
         for launch in self.store.list('pentagi_launch'):
             if launch.get('status') in {'created', 'running', 'waiting'}:
                 attempt('PentAGI flow ' + launch['flow_id'], lambda row=launch: self.pentagi.launch_stop(row['project_id'], row['id']))
@@ -919,6 +933,9 @@ class Application:
 
     def delete_project(self, id):
         project = self.policy.project(id)
+        artex_errors = self.artex.pause_all(project_id=id)
+        if artex_errors:
+            raise ValueError('Could not pause linked ARTEX work: ' + artex_errors[0]['error'])
         for launch in self.store.list('pentagi_launch', project_id=id):
             if launch.get('status') in {'created', 'running', 'waiting'}:
                 self.pentagi.launch_stop(id, launch['id'])
@@ -951,7 +968,7 @@ class Application:
                 self.policy.cancel(action["id"])
         if project.get("lab_project"):
             self.lab.stop()
-        kinds = ("traffic","test","action","finding","run","asset","observation","script_draft","reviewed_skill","work_task","work_task_event","research_watch","research_discovery","mapping_research","mapping_candidate","mapping_check","mapping_chat","web_endpoint")
+        kinds = ("traffic","test","action","finding","run","asset","observation","script_draft","reviewed_skill","work_task","work_task_event","research_watch","research_discovery","mapping_research","mapping_candidate","mapping_check","mapping_chat","web_endpoint","artex_task","artex_request","artex_chat_request","testing_request","testing_start")
         counts = {kind:len(self.store.list(kind,project_id=id)) for kind in kinds}
         with self.store.connection(immediate=True) as db:
             db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",("deleted_project:"+id,"true"))

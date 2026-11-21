@@ -15,6 +15,7 @@ from .store import new_id
 from .model_routing import request_chat, transient
 from .desktop_capabilities import add_desktop_capabilities
 from .security import redact, redact_text
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 
 CHAT_INSTRUCTIONS = (
     "You are BugHunterClaudex, a research assistant inside a tool-enabled desktop app. "
@@ -106,6 +107,12 @@ class ChatService:
             with self._turn_locks[hash(str(params.get('id') or 'new')) % len(self._turn_locks)]:
                 session = self.store.get('chat',str(params.get('id','')))
                 if session and self.tasks:
+                    for link_id in {m['artex_task']['id'] for m in session.get('messages', []) if m.get('artex_task')}:
+                        link = self.store.get('artex_task', link_id)
+                        if link:
+                            link = self.tasks.app.artex.task(link_id)['link']
+                        if link and link.get('status') not in {'paused', 'done', 'failed'}:
+                            self.tasks.app.artex.control(link_id, 'pause')
                     launches = {m['pentagi_launch']['id']: m['pentagi_launch'] for m in session.get('messages', []) if m.get('pentagi_launch')}
                     for launch_id, snapshot in launches.items():
                         launch = self.store.get('pentagi_launch', launch_id)
@@ -150,6 +157,10 @@ class ChatService:
             return self.agent(params)
         if method == "chat.pentagi_history":
             return self.pentagi_history(params)
+        if method == 'chat.artex':
+            from .artex_chat import ArtexChat
+            with self._turn_locks[hash(str(params.get('id') or 'new')) % len(self._turn_locks)]:
+                return ArtexChat(self.tasks.app).send(params)
         if method in {'chat.pentagi_scan', 'chat.pentagi_status', 'chat.pentagi_stop'}:
             return self.pentagi_command(method, params)
         if method == "chat.finalize":
@@ -726,6 +737,7 @@ class ChatService:
             "anthropic": "https://api.anthropic.com",
             "deepseek": "https://api.deepseek.com",
             "gemini":"https://generativelanguage.googleapis.com/v1beta/openai",
+            "hinoki": HINOKI_BASE_URL,
         }.get(provider, "")
         if not base and provider not in SUBSCRIPTION_PROVIDERS:
             raise ValueError("Enter the model server's API base URL in Settings.")
@@ -741,6 +753,11 @@ class ChatService:
         history = [{'role': message['role'], 'content': message['content']}
                    for message in transcript[-MAX_MESSAGES:]]
         system = effective_system_prompt(add_desktop_capabilities(CHAT_INSTRUCTIONS), custom_prompt_for(settings))
+        if params.get('website_guidance') is True:
+            system += ('\n\nWebsite guidance mode: explain the next useful testing step in simple language, '
+                       'using the user’s target and cited Library material when available. Ask only for missing target or setup information. '
+                       'Do not start scans or tool execution and do not claim a test ran. The user can choose Run for me when ready. '
+                       'Describe the app workflow without asking the user to learn engine names or slash commands.')
         attachment_ids=list(dict.fromkeys((session or {}).get('attachment_ids',[])+reference_ids(params.get('attachment_ids',[]))))[-6:]
         references=getattr(getattr(self.tasks,'app',None),'chat_attachments',None)
         if attachment_ids and references:system+=references.context(attachment_ids,text,(session or {}).get('project_id') or params.get('project_id'),params.get('vision_mode','current'))

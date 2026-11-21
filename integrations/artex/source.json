@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/BaaRai/ARTEX.git",
+  "commit": "2411943de6fece8d606960c516906a428b0f1010",
+  "license": "AGPL-3.0",
+  "upstream": "https://github.com/Autumn-27/ARTEX",
+  "api_origin": "http://127.0.0.1:8787"
+}

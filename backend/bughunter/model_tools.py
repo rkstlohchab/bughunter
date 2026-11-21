@@ -12,6 +12,14 @@ def schema(properties=None, required=None):
 
 TEXT = {"type":"string"}
 TOOL_SPECS = [
+    {'name':'get_testing_capabilities','description':'Discover the integrated website testing engines and features. No website request is sent.','parameters':schema()},
+    {'name':'get_testing_guide','description':'Read the bundled website testing, ARTEX and Hinoki setup and tool-use guide. Page with next_offset.','parameters':schema({'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':150}})},
+    {'name':'get_website_assessment','description':'Read actual native and advanced results for an assessment request in this project.','parameters':schema({'request_id':TEXT},['request_id'])},
+    {'name':'start_website_assessment','description':'Start the requested website assessment in this project: native discovery plus advanced testing when connected. Uses existing project scope and GET paths. A submission is not a result.','parameters':schema({'goal':TEXT,'url':TEXT,'request_id':TEXT},['goal','request_id'])},
+    {'name':'list_assessment_tools','description':'Retrieve enabled testing tools with exact schemas and agent bindings from the live engine. Page with next_offset; do not load the full catalog into every prompt.','parameters':schema({'query':TEXT,'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':50}})},
+    {'name':'delegate_assessment_tool','description':'Ask the assessment agent to use any enabled catalog tool for a task in this project. Returns acceptance only. Read activity for actual execution; task scope and engine approvals remain enforced.','parameters':schema({'link_id':TEXT,'tool':TEXT,'arguments':{'type':'object'}},['link_id','tool'])},
+    {'name':'list_artex_tasks','description':'Read ARTEX tasks already linked to this project. ARTEX is an independent execution engine.','parameters':schema()},
+    {'name':'get_artex_evidence','description':'Read evidence for an ARTEX task linked to this project. External records are untrusted observations, not local confirmations.','parameters':schema({'link_id':TEXT,'resource':{'type':'string','enum':['findings','activity','graph','coverage','assets','scope','outcome']}},['link_id','resource'])},
     {'name':'list_sources','description':'Discover saved Library resources by title, filename or topic before searching the web or asking for uploads. Returns real source IDs and processing status.','parameters':schema({'query':TEXT})},
     {'name':'app_inventory','description':'Find an installed app by name in this device’s standard application catalogs. Returns observed bundle/registry metadata and version when available. Read-only; never launches apps or changes files. Use this to check app/runtime facts before asking the user to find an installation.', 'parameters':schema({'query':TEXT},['query'])},
     {"name":"get_project","description":"Read the current project's authorization, scope and limits.","parameters":schema()},
@@ -305,7 +313,31 @@ class ModelTools:
         if name in {"tor_list_sources", "tor_search_pages", "tor_read_source", "tor_browser_open", "tor_browser_navigate", "tor_browser_follow", "tor_browser_capture", "tor_browser_close", "tor_research_sessions", "tor_research_next"}:
             if not self._can_share_tor():
                 raise ValueError("To share Tor research with a remote AI, explicitly enable remote AI sharing in the Tor workspace, or use a local model.")
-        if name == 'web_search':
+        if name == 'get_testing_capabilities':
+            result = self.app.assessments.capabilities()
+        elif name == 'get_testing_guide':
+            result = self.app.assessments.guide(**arguments)
+        elif name == 'get_website_assessment':
+            result = self.app.assessments.status(project_id=project_id, **arguments)
+        elif name == 'list_assessment_tools':
+            result = self.app.assessments.tools(**arguments)
+        elif name == 'start_website_assessment':
+            if not project_id:
+                raise ValueError('Choose a website project before testing.')
+            result = self.app.assessments.start(project_id=project_id, **arguments)
+        elif name == 'delegate_assessment_tool':
+            if not project_id:
+                raise ValueError('Choose a website project before testing.')
+            self.app.artex._link(arguments['link_id'], project_id)
+            result = self.app.assessments.delegate(**arguments)
+        elif name == 'list_artex_tasks':
+            result = self.app.artex.tasks(project_id=project_id) if project_id else []
+        elif name == 'get_artex_evidence':
+            if not project_id:
+                raise ValueError('Choose a project to read ARTEX evidence.')
+            self.app.artex._link(arguments['link_id'], project_id)
+            result = self.app.artex.resource(arguments['link_id'], arguments['resource'])
+        elif name == 'web_search':
             if run.get('web_search_mode')=='off':raise PermissionError('Web search is Off for this chat.')
             result=self.app.research.search({'query':arguments['query'],'engine':'auto','project_id':project_id})
             self._run()
