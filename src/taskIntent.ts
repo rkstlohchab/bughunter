@@ -1,6 +1,22 @@
 /** Small, deterministic UI router. This proposes workflows; it never executes a tool. */
 export type TaskIntent = 'chat' | 'website' | 'cart' | 'memory' | 'agents' | 'research';
 
+const bareWebsite = /(?:^|[\s(<])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?(?:[/?#][^\s<>]*)?(?=$|[\s?.!,:;)>"'])/i;
+
+export function hasWebsiteTarget(message: string): boolean {
+  return /https?:\/\/[^\s<>]+/i.test(message) || bareWebsite.test(message);
+}
+
+/** Let the current model choose the assessment tools for vulnerability work. */
+export function wantsAutonomousAssessment(message: string): boolean {
+  const text = message.trim();
+  if (wantsWebsiteGuidance(text) || /^(?:how|why|what|where|when|explain|describe|tell me|is it|does it)\b/i.test(text)) return false;
+  if (/\b(?:pentagi|artex|repository|repo|codebase|memory)\b|\bsource code\b/i.test(text)) return false;
+  return /\b(?:find|look for|check|test|scan|audit|assess|investigate|perform|run|pentest)\b/i.test(text)
+    && /\b(?:vulnerabilit(?:y|ies)|vulns?|security|penetration|weakness(?:es)?|bugs?|pentest)\b/i.test(text)
+    && (hasWebsiteTarget(text) || /\b(?:website|site|web app|api|checkout|project)\b/i.test(text));
+}
+
 /** Website requests use the integrated assessment without requiring a command. */
 export function wantsWebsiteScan(message: string): boolean {
   const text = message.trim();

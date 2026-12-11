@@ -14,7 +14,21 @@ const moduleContext = { exports: {} };
 vm.runInNewContext(compiled.outputText, moduleContext);
 const { classifyTask } = moduleContext.exports;
 const { wantsWebsiteScan } = moduleContext.exports;
+const { hasWebsiteTarget } = moduleContext.exports;
 const { wantsWebsiteGuidance } = moduleContext.exports;
+const { wantsAutonomousAssessment } = moduleContext.exports;
+for (const [message, expected] of [
+  ['Find vulnerabilities in https://owned.example.test/', true],
+  ['Can you check this website for security weaknesses?', true],
+  ['Please test the API for vulnerabilities', true],
+  ['Look for bugs in my checkout', true],
+  ['How do I find vulnerabilities in https://owned.example.test/?', false],
+  ['Guide me through security testing https://owned.example.test/', false],
+  ['Find memory vulnerabilities in this process', false],
+  ['Test this website for broken links', false],
+]) {
+  test(`automatic assessment intent: ${message}`, () => assert.equal(wantsAutonomousAssessment(message), expected));
+}
 for (const [message, expected] of [
   ['Guide me through testing my website', true],
   ['Show me how to audit https://owned.example.test/', true],
@@ -30,6 +44,7 @@ for (const [message, expected] of [
   ['Find memory mappings for my program', false],
   ['Test this website https://owned.example.test/', true],
   ['Can you audit this website https://owned.example.test/', true],
+  ['Test this website shop.example.test', true],
   ['Scan https://owned.example.test/', true],
   ['Test the website', true],
   ['Review this repository https://github.com/example/project', false],
@@ -39,6 +54,11 @@ for (const [message, expected] of [
     assert.equal(wantsWebsiteScan(message), expected);
   });
 }
+
+test('website target accepts a bare domain and rejects an email address', () => {
+  assert.equal(hasWebsiteTarget('Test this website shop.example.test/products'), true);
+  assert.equal(hasWebsiteTarget('Check the website for support@example.test'), false);
+});
 
 for (const [message, intent] of [
   ['Explain how a pointer works', 'chat'],

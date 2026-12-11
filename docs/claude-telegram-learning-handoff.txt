@@ -1,0 +1,28 @@
+Claude handoff for the Telegram testing knowledge import
+
+Read the continuously updated handoff first:
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/CLAUDE_HANDOFF.txt
+
+Read the saved current task and latest progress:
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/CURRENT_TASK.json
+
+LATEST SCOPE: The user explicitly dropped general documents and documentation. Keep actual testing techniques, practical tool use, demonstrations, walkthroughs, videos, audio, transcripts and screenshots. The previous broad recursive document crawl is superseded. Skip general API manuals, source/package catalogs, standards, logos and promotional media. Preserve existing saved content and source citations.
+
+Scope configuration and classification receipts:
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/learning-scope.json
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/scope-change-report.json
+
+Do not equate discovered URLs with read lessons or tested findings.
+
+Focused, cited study notes are saved and indexed in the existing BugHunter library:
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/TESTING_TECHNIQUES.txt
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/testing-techniques.json
+
+The recursive backlog and its parent links are saved in:
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/queue-summary.json
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/pending-resources.jsonl
+/Users/raksithlochabb/Downloads/reverse-engineering-knowledge/pending-urls.txt
+
+An import controller is already running. Confirm current PIDs and writer ownership before resuming or starting anything. The task saver updates the handoff and task state every 60 seconds. Preserve active jobs, source citations, completed transcripts, screenshots, visual observations, and unavailable-resource decisions. Detailed resume instructions and known limitations are in the live handoff.
+
+This task does not replace the repository's unrelated existing HANDOFF.md.

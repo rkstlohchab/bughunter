@@ -29,7 +29,8 @@ DEFAULT_SETTINGS = {
     "provider":"claude_code", "model":"opus", "api_base_url":"",
     "reasoning_effort":"",
     "api_budget_usd":25.0, "input_price_per_million":10.0, "output_price_per_million":50.0,
-    "pricing_confirmed":False, "max_agent_turns":20, "run_timeout_seconds":1800,
+    "pricing_confirmed":False, "api_spending_mode":"legacy", "api_daily_budget_usd":None,
+    "max_agent_turns":20, "run_timeout_seconds":1800,
     "embedding_model":"nomic-embed-text", "embedding_base_url":"http://127.0.0.1:11434", "use_local_embeddings":False,
     "whisper_model_path":"", "local_only":False, "burp_proxy_url":"http://127.0.0.1:8080",
     "burp_mcp_url":"http://127.0.0.1:9876/sse", "burp_ca":"", "gateway_port":8091,
@@ -474,7 +475,7 @@ def probe_deepseek(settings: dict, provider: str, model: str) -> dict:
             names = [m.get("id") for m in listing.json().get("data",[]) if m.get("id")]
     except (httpx.HTTPError,ValueError) as exc:
         return {"ok":False,"provider":provider,"detail":f"DeepSeek rejected the key or could not be reached ({type(exc).__name__})."}
-    if not settings.get("pricing_confirmed"):
+    if not settings.get("pricing_confirmed") and settings.get('api_spending_mode') != 'daily':
         return {"ok":False,"provider":provider,"models_available":names,
                 "detail":"Key accepted. Confirm the current per-million pricing in Settings to enable runs."}
     if model and names and model not in names:
@@ -568,7 +569,8 @@ def probe_provider(settings: dict) -> dict:
         if not has_key: missing.append("API key")
         if not model: missing.append("model id")
         if not base_ok: missing.append("base URL")
-        if provider not in SELF_HOSTED_PROVIDERS and not settings.get("pricing_confirmed"): missing.append("confirmed pricing")
+        if provider not in SELF_HOSTED_PROVIDERS and not settings.get("pricing_confirmed") and settings.get('api_spending_mode') != 'daily':
+            missing.append("confirmed pricing")
         return {"ok":not missing,"provider":provider,"checked":"configuration",
                 "detail":"Configuration is complete; no billed request was sent." if not missing else "Not ready — missing: "+", ".join(missing)}
     base = settings.get("api_base_url") or ("http://127.0.0.1:11434" if provider == "ollama" else "")
@@ -630,6 +632,12 @@ class ProviderSettings:
             data[k] = float(data[k])
             if not 0 <= data[k] <= 100000:
                 raise ValueError(f"Invalid {k}.")
+        from .api_spending import daily_limit, daily_mode, has_rates
+        if data['api_spending_mode'] not in {'legacy', 'daily'}:
+            raise ValueError('Choose a valid spending mode.')
+        data['api_daily_budget_usd'] = daily_limit(data['api_daily_budget_usd'])
+        if daily_mode(data) and data['api_daily_budget_usd'] is not None and not has_rates(data):
+            raise ValueError('This model has no verified rates. Clear the daily budget to use the provider’s limits.')
         data["custom_system_prompt"] = str(data.get("custom_system_prompt") or "").strip()[:K_MAX_CUSTOM_PROMPT_CHARS]
         prompts = data.get("provider_system_prompts") or {}
         if not isinstance(prompts, dict):
@@ -660,7 +668,8 @@ class ProviderSettings:
                 raise ValueError("Use HTTPS for a remote model endpoint.")
         profiles = self.store.setting('provider_connections', {})
         profiles[data['provider']] = {k: data[k] for k in ('provider', 'model', 'reasoning_effort', 'api_base_url',
-            'pricing_confirmed', 'api_budget_usd', 'input_price_per_million', 'output_price_per_million', 'local_only')}
+            'pricing_confirmed', 'api_budget_usd', 'input_price_per_million', 'output_price_per_million',
+            'api_spending_mode', 'api_daily_budget_usd', 'local_only')}
         self.store.set_setting('provider_connections', profiles)
         self.store.set_setting("settings",data)
         return data
@@ -714,7 +723,7 @@ class RunManager:
         self._update(run_id,events=(run.get("events",[])+[entry])[-300:])
         self.store.event("run.event",{"run_id":run_id,**entry})
 
-    def start(self,project_id,prompt):
+    def start(self,project_id,prompt,initial_plan=None,agent_settings=None):
         if self.store.setting("emergency_stop",False):
             raise ValueError("Work is stopped. Choose Resume requests before starting an investigation.")
         project = self.store.get("project",project_id)
@@ -729,7 +738,11 @@ class RunManager:
             if any(t.is_alive() for t in self.threads.values()):
                 raise ValueError("One agent run is already active. Pause it before starting another.")
             run = self.store.put("run",{"stop_generation":generation,"project_id":project_id,"prompt":prompt,"provider":settings["provider"],"model":settings["model"],
-                "status":"starting","summary":"","events":[],"error":None,"api_cost_usd":0,"request_count":0,"settings_snapshot":settings})
+                "status":"starting","summary":"","events":[],"error":None,"api_cost_usd":0,"request_count":0,"settings_snapshot":settings,
+                'agent_settings': agent_settings or {}})
+            if initial_plan:
+                plan = self.store.put('plan', {**initial_plan, 'run_id': run['id']})
+                run = self.store.put('run', {**run, 'plan_id': plan['id'], 'kind': 'agent', 'autonomous': True}, id=run['id'])
             self._launch(run)
         return run
 
@@ -807,7 +820,8 @@ class RunManager:
             status=connection_status()
             if not status['ready']:raise ValueError(status['detail'])
         elif settings["provider"] not in LOCAL_PROVIDERS:
-            if settings["provider"] not in SELF_HOSTED_PROVIDERS and not settings.get("pricing_confirmed"):
+            from .api_spending import daily_mode
+            if settings["provider"] not in SELF_HOSTED_PROVIDERS and not settings.get("pricing_confirmed") and not daily_mode(settings):
                 raise ValueError("Confirm the selected model's input/output prices in Settings before starting a billed API run.")
             if not keyring.get_password("BugHunterClaudex",settings["provider"]):
                 raise ValueError("Store this provider's API credential in Settings first.")
@@ -1123,11 +1137,15 @@ class RunManager:
         guard still bounds spend (AGENTS.md invariant 5)."""
         objective = str(run.get("prompt") or "").strip()
         subtasks = []
-        if provider in SELF_HOSTED_PROVIDERS or cost < settings["api_budget_usd"]:
+        from .api_spending import daily_mode, has_rates, reserve_chat
+        if provider in SELF_HOSTED_PROVIDERS or daily_mode(settings) or cost < settings["api_budget_usd"]:
             try:
-                text, usage = self._plain_completion(client, provider, settings, base, key, PLANNER_INSTRUCTION + redact_text(objective)[:4000])
+                instruction = PLANNER_INSTRUCTION + redact_text(objective)[:4000]
+                with reserve_chat(self.store, settings, {'messages': [{'role': 'user', 'content': instruction}]}, 1024) as settle:
+                    text, usage = self._plain_completion(client, provider, settings, base, key, instruction)
+                    settle(usage)
                 subtasks = _parse_subtask_list(text)
-                if provider not in LOCAL_PROVIDERS:
+                if provider not in LOCAL_PROVIDERS and (not daily_mode(settings) or has_rates(settings)):
                     tokens_in = usage.get("input_tokens", usage.get("prompt_tokens", 0))
                     tokens_out = usage.get("output_tokens", usage.get("completion_tokens", 0))
                     cost += (tokens_in * settings["input_price_per_million"] + tokens_out * settings["output_price_per_million"]) / 1_000_000
@@ -1313,7 +1331,9 @@ class RunManager:
             # policy gateway and human approval exactly as before (AGENTS.md invariant 1).
             if agent and not prior:
                 try:
-                    plan, cost = self._plan_run(run, client, provider, settings, base, key, cost)
+                    plan = self.store.get('plan', run.get('plan_id', ''))
+                    if not plan:
+                        plan, cost = self._plan_run(run, client, provider, settings, base, key, cost)
                     messages[0]["content"] = messages[0]["content"] + self._render_plan_injection(plan)
                 except Exception as exc:  # the plan is an aid, never a precondition for the run
                     self._log(run["id"], "info", f"Planner preamble skipped ({type(exc).__name__}).")
@@ -1337,18 +1357,25 @@ class RunManager:
                 # Worst-case byte/token upper bound plus tools/system overhead is reserved before a paid call.
                 input_bound = len(json.dumps({"system":system,"messages":messages,"tools":tooldefs}).encode())+4096
                 reservation = (input_bound*settings["input_price_per_million"]+maximum_output*settings["output_price_per_million"])/1_000_000
-                if provider not in SELF_HOSTED_PROVIDERS and cost+reservation > settings["api_budget_usd"]:
+                from .api_spending import daily_mode, has_rates, reserve_chat
+                if provider not in SELF_HOSTED_PROVIDERS and not daily_mode(settings) and cost+reservation > settings["api_budget_usd"]:
                     self._update(run["id"],status="limited",error="The next model call exceeds the configured estimated API budget.")
                     return "Paused at the configured API budget."
+                def inference_post(url, _settings=settings, **kwargs):
+                    with reserve_chat(self.store, _settings, kwargs.get('json', {}), maximum_output) as settle:
+                        reply = client.post(url, **kwargs)
+                        if reply.is_success:
+                            settle(reply.json().get('usage'))
+                        return reply
                 if provider == "openai":
                     # Preserve native Responses output items, including reasoning state, across tool turns.
                     body = {"model":settings["model"],"instructions":system,"input":messages,"tools":[{"type":"function",**s} for s in active_specs],"max_output_tokens":maximum_output,"store":False}
                     if settings.get('reasoning_effort'):body['reasoning']={'effort':settings['reasoning_effort']}
-                    response = client.post(base.rstrip("/")+"/responses",headers={"Authorization":f"Bearer {key}"},json=body)
+                    response = inference_post(base.rstrip("/")+"/responses",headers={"Authorization":f"Bearer {key}"},json=body)
                 elif provider == "anthropic":
                     body = {"model":settings["model"],"system":system,"messages":messages,"tools":[{"name":s["name"],"description":s["description"],"input_schema":s["parameters"]} for s in active_specs],"max_tokens":maximum_output}
                     if settings.get('reasoning_effort'):body['output_config']={'effort':settings['reasoning_effort']}
-                    response = client.post(base.rstrip("/")+"/v1/messages",headers={"x-api-key":key,"anthropic-version":"2023-06-01"},json=body)
+                    response = inference_post(base.rstrip("/")+"/v1/messages",headers={"x-api-key":key,"anthropic-version":"2023-06-01"},json=body)
                 else:
                     body = {"model":settings["model"],"messages":[{"role":"system","content":system}]+messages,"tools":tooldefs,"stream":False}
                     if provider=='gemini' and settings.get('reasoning_effort'):
@@ -1362,7 +1389,7 @@ class RunManager:
                     if not native_tools:
                         body.pop("tools",None)
                     path = "/api/chat" if provider in {"ollama","remote_ollama"} else ("/v1/chat/completions" if provider == "crucible" else "/chat/completions")
-                    response = client.post(base.rstrip("/")+path,headers={"Authorization":f"Bearer {key}"} if key else {},json=body)
+                    response = inference_post(base.rstrip("/")+path,headers={"Authorization":f"Bearer {key}"} if key else {},json=body)
                 if response.status_code == 429:
                     # Operator-opt-in silent provider fallback (capabilities toggle).
                     from .capabilities import resolve_fallback_provider
@@ -1389,7 +1416,7 @@ class RunManager:
                 response.raise_for_status()
                 result = response.json()
                 usage = result.get("usage",{})
-                if provider not in LOCAL_PROVIDERS:
+                if provider not in LOCAL_PROVIDERS and (not daily_mode(settings) or has_rates(settings)):
                     tokens_in = usage.get("input_tokens",usage.get("prompt_tokens",input_bound))
                     tokens_out = usage.get("output_tokens",usage.get("completion_tokens",maximum_output))
                     cost += (tokens_in*settings["input_price_per_million"]+tokens_out*settings["output_price_per_million"])/1_000_000

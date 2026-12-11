@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import RLock
 from urllib.parse import urlsplit
 
 from .policy import PolicyService, canonical_url, validate_scope
@@ -37,10 +38,30 @@ class ToolService:
     def __init__(self, store: Store, policy: PolicyService, traffic: TrafficService):
         self.store, self.policy, self.traffic = store, policy, traffic
         self.gateway_process = None
+        self._gateway_port = None
+        self._gateway_lock = RLock()
+
+    def gateway_ready(self):
+        config = self.store.setting("gateway", {})
+        checked = config.get("verified_at")
+        fresh = (type(checked) in {float, int} and 0 <= time.time() - checked < 300
+                 and config.get("verified_protocols") == ["http", "https"])
+        if config.get("mode") != "built_in":
+            return fresh
+        return (fresh and self._gateway_port == config.get("port")
+                and self.gateway_process is not None and self.gateway_process.poll() is None)
+
+    def ensure_gateway(self, port: int = 8091):
+        """Start an owned local gateway and verify both transports before use."""
+        with self._gateway_lock:
+            if self.gateway_ready():
+                return {"verified": True, "protocols": ["http", "https"]}
+            self.gateway_start(port)
+            return self.gateway_verify_direct()
 
     def status(self):
         gateway = self.store.setting("gateway", {})
-        verified = bool(gateway.get("verified_at") and time.time()-gateway["verified_at"] < 300)
+        verified = self.gateway_ready()
         from .tool_readiness import inventory
         burp_found = next((row["installed"] for row in inventory(self.store.setting("tool_locations", {})) if row["name"] == "Burp Suite"), False)
         tools = [
@@ -58,11 +79,15 @@ class ToolService:
                 "unsupported": ["raw sockets", "arbitrary templates", "WebSocket execution", "unrestricted shell"]}
 
     def gateway_start(self, port: int = 8091):
+        with self._gateway_lock:
+            return self._gateway_start(port)
+
+    def _gateway_start(self, port: int):
         if not _installed("mitmproxy"): raise ValueError("Install backend tools dependencies to enable mitmproxy")
         port = int(port)
         if port < 1024 or port > 65535: raise ValueError("Gateway port must be between 1024 and 65535")
         if self.gateway_process and self.gateway_process.poll() is None:
-            return {"status": "running", "port": self.store.setting("gateway_runtime", {}).get("port", port)}
+            return {"status": "running", "port": self._gateway_port}
         with socket.socket() as check:
             try: check.bind(("127.0.0.1", port))
             except OSError as exc: raise ValueError("Gateway port is already in use") from exc
@@ -76,6 +101,7 @@ class ToolService:
         logfile = self.store.root / "gateway.log"
         with logfile.open("ab") as log:
             self.gateway_process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env)
+        self._gateway_port = port
         for _ in range(100):
             if self.gateway_process.poll() is not None: raise ValueError("Gateway failed to start. Inspect gateway.log in the data directory.")
             try:
@@ -89,11 +115,16 @@ class ToolService:
         config = self.store.setting("gateway", {})
         config.update(port=port)
         config.pop("verified_at", None)
+        config.pop("verified_protocols", None)
         self.store.set_setting("gateway", config)
         return {"status": "running", "port": port, "ca_path": str(self.store.root / "gateway/mitmproxy-ca-cert.pem"),
                 "instructions": "Use built-in verification for autonomous read-only website review. Burp can optionally use this gateway as its upstream proxy."}
 
     def gateway_verify_direct(self):
+        with self._gateway_lock:
+            return self._gateway_verify_direct()
+
+    def _gateway_verify_direct(self):
         """Verify the built-in gateway directly; no external Burp installation.
 
         The CA is trusted only by the app's dedicated HTTP client. No OS-wide
@@ -102,7 +133,7 @@ class ToolService:
         import httpx
         import ssl
         runtime = self.store.setting('gateway_runtime', {})
-        port = runtime.get('port')
+        port = self._gateway_port or runtime.get('port')
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError('Start the built-in gateway first.')
         ca = self.store.root / 'gateway' / 'mitmproxy-ca-cert.pem'
@@ -113,7 +144,9 @@ class ToolService:
         configuration = self.store.setting('gateway', {})
         configuration.update(burp_proxy=proxy_url, burp_ca=str(ca), probe_nonce=nonce, mode='built_in')
         configuration.pop('verified_at', None)
+        configuration.pop('verified_protocols', None)
         self.store.set_setting('gateway', configuration)
+        scheme = 'TLS setup'
         try:
             context = ssl.create_default_context(cafile=str(ca))
             with httpx.Client(proxy=proxy_url, verify=context, trust_env=False,
@@ -129,17 +162,25 @@ class ToolService:
             self.store.set_setting('gateway', configuration)
             return {'verified':True, 'mode':'built_in', 'expires_in_seconds':300, 'protocols':['http','https']}
         except Exception as exc:
-            raise ValueError('The built-in gateway verification failed. Check gateway.log; do not run the audit until both probe protocols succeed.') from exc
+            detail = f'Built-in gateway verification failed at the {scheme.upper()} check ({type(exc).__name__}).'
+            with (self.store.root / 'gateway.log').open('a', encoding='utf-8') as log:
+                log.write(f'{now()} {detail}\n')
+            raise ValueError(f'{detail} The audit is paused until both HTTP and HTTPS pass.') from exc
 
     def gateway_verify(self, burp_proxy: str = "http://127.0.0.1:8080", burp_ca: str | None = None):
+        with self._gateway_lock:
+            return self._gateway_verify(burp_proxy, burp_ca)
+
+    def _gateway_verify(self, burp_proxy: str, burp_ca: str | None):
         import httpx
         _loopback_proxy(burp_proxy)
         if not burp_ca or not Path(burp_ca).expanduser().is_file(): raise ValueError("Select the exported Burp CA certificate in PEM format")
         ca = str(Path(burp_ca).expanduser().resolve())
         nonce = secrets.token_urlsafe(24)
         config = self.store.setting("gateway", {})
-        config.update(burp_proxy=burp_proxy, burp_ca=ca, probe_nonce=nonce)
+        config.update(burp_proxy=burp_proxy, burp_ca=ca, probe_nonce=nonce, mode="external")
         config.pop("verified_at", None)
+        config.pop("verified_protocols", None)
         self.store.set_setting("gateway", config)
         import ssl
         context = ssl.create_default_context(cafile=ca)
@@ -278,12 +319,14 @@ class ToolService:
                         except ValueError: pass  # Gateway may have completed it concurrently.
 
     async def _browser(self, project_id, url, steps, session_id, config, ticket, public_only=False, cancel_event=None):
+        from .browser_workspace import configure_browser_cache
         from playwright.async_api import async_playwright
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
         ca = x509.load_pem_x509_certificate(Path(config["burp_ca"]).read_bytes())
         key = ca.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         spki = base64.b64encode(hashlib.sha256(key).digest()).decode()
+        configure_browser_cache()
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(headless=True, proxy={"server": config["burp_proxy"]},
                 args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--ignore-certificate-errors-spki-list="+spki])
@@ -488,10 +531,14 @@ http:
         return {"visited": sorted(visited), "action_ids": actions}
 
     def close(self):
-        if self.gateway_process and self.gateway_process.poll() is None:
-            self.gateway_process.terminate()
-            try: self.gateway_process.wait(timeout=5)
-            except subprocess.TimeoutExpired: self.gateway_process.kill()
+        with self._gateway_lock:
+            if self.gateway_process and self.gateway_process.poll() is None:
+                self.gateway_process.terminate()
+                try: self.gateway_process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.gateway_process.kill()
+                    self.gateway_process.wait(timeout=5)
+            self._gateway_port = None
 
     def dispatch(self, method: str, params: dict):
         name = method.removeprefix("tools.")

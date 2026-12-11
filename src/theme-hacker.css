@@ -277,6 +277,7 @@ details>summary{cursor:pointer}
 .rt-card,.chat-task-activity,.mapping-chat{
   max-width:780px;margin:14px auto;border:1px solid var(--line);border-left:2px solid var(--accent);
   border-radius:0;background:var(--paper);padding:0;overflow:hidden;font-family:var(--mono);font-size:12.5px}
+.conversation-scroll>.chat-task-activity{width:100%;max-width:none;min-width:0}
 .rt-head,.chat-task-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 16px;
   background:var(--accent-light);border-bottom:1px solid var(--line)}
 .rt-head h3{margin:0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.14em;color:var(--accent);text-shadow:none}

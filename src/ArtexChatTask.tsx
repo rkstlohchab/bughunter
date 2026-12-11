@@ -27,6 +27,6 @@ export default function ArtexChatTask({ initial, onOpen, stopped }: { initial: R
     <p className="muted">{(link.targets || []).join(', ')}</p>
     {error && <p role="alert" className="error-text">{error}</p>}
     <Button onClick={onOpen}>Open assessment details</Button>
-    <p className="muted">Review activity, findings and pending actions in assessment details. Stop all pauses this work.</p>
+    <p className="muted">The finished report is delivered here automatically. Review activity, findings and pending actions in assessment details. Stop all pauses this work.</p>
   </div></section>;
 }

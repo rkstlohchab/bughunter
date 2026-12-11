@@ -54,7 +54,7 @@ silently activated by this installer. See `ONE_COMMAND_MAC_SETUP.md`.
 
 See [chat controls](docs/chat-controls.md), [AI connections](docs/ai-connections.md), and [learning and storage](docs/knowledge.md) for the current workflow.
 
-PentAGI flow review, Haddix-derived testing checklists, and the checkout quote regression lab are documented in [PentAGI + commerce integration](docs/pentagi-haddix-commerce.md).
+Native PentAGI-inspired assessments using the selected AI, shared tools and automatic Chat reports, the optional external connector, Haddix-derived checklists and the checkout quote lab are documented in [PentAGI + commerce integration](docs/pentagi-haddix-commerce.md).
 
 Native website crawling, route/API discovery, response checks and CORS comparisons are documented in [Website scanning](docs/website-scanning.md).
 

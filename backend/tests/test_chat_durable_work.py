@@ -48,8 +48,41 @@ def test_full_transcript_retained_while_context_is_bounded(app, monkeypatch):
     assert len(result['messages']) == 82
     assert result['messages'][0]['content'] == 'line 0'
     assert len(seen[0]) == MAX_MESSAGES + 2
+    assert 'Earlier conversation checkpoint' in seen[0][0]['content']
+    assert result['context_checkpoint']['user_excerpts'][0]['text'] == 'line 0'
     assert result['task_ids'] == ['old_task']
     assert result['task_id'] == 'old_task'
+
+
+def test_hinoki_shaped_key_redacted_before_chat_model_and_storage(app, monkeypatch):
+    fake_key = 'hnk_' + '0' * 64
+    seen = []
+    monkeypatch.setattr('bughunter.chat.request_chat', lambda candidate, history, *args: seen.append(history) or fake_key)
+    saved = app.chat.send({'message': 'Here is a test credential ' + fake_key})
+    assert fake_key not in json.dumps(seen)
+    assert fake_key not in json.dumps(app.store.get('chat', saved['id']))
+
+
+def test_bare_website_retries_as_qa_after_failed_full_access_task(app, monkeypatch):
+    run = app.store.put('operator_run', {'status': 'provider_error'})
+    harness = app.store.put('harness_session', {'run_id': run['id'], 'execution_mode': 'full'})
+    old = app.store.put('chat', {'harness_id': harness['id'], 'messages': []})
+    starts = []
+
+    def audit(project_id, **options):
+        starts.append(options)
+        return app.store.put('work_task', {'project_id': project_id, 'kind': 'website_audit',
+            'status': 'completed', 'routine_qa': True}, id=options['task_id'])
+
+    monkeypatch.setattr(app.website_audit, 'start', audit)
+    request = {'id': old['id'], 'message': 'Test this website browser.example.test', 'routine_qa': True, 'request_id': 'fixture-bare-website'}
+    saved = app.chat.dispatch('chat.website_scan', request)
+    assert saved['id'] != old['id']
+    assert app.store.get('chat', old['id'])['harness_id'] == harness['id']
+    assert app.chat.dispatch('chat.website_scan', request)['task_id'] == saved['task_id']
+    assert len(starts) == 1
+    assert starts[0]['seed_url'] == 'https://browser.example.test/'
+    assert starts[0]['render_public'] is False
 
 
 def test_agent_attachment_and_finalization_are_scoped(app):

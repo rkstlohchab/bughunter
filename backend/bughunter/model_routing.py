@@ -171,6 +171,7 @@ def request_claude_subscription(messages, system, model='opus', reasoning_effort
 
 
 def request_chat(candidate, messages, system, max_output, estimated_input):
+    from .api_spending import daily_mode, reserve_chat
     """Return assistant text; raises on errors (caller decides whether to fail over)."""
     provider = candidate['provider']
     if provider == 'codex':
@@ -182,9 +183,11 @@ def request_chat(candidate, messages, system, max_output, estimated_input):
     if provider=='gemini_cli':
         from .gemini_subscription import complete
         return complete(messages,system,candidate['model'],candidate.get('reasoning_effort',''))
-    if provider not in SELF_HOSTED_PROVIDERS and not candidate.get('pricing_confirmed'):
+    usage_store = candidate.get('_usage_store')
+    use_daily = usage_store is not None and daily_mode(candidate) and provider not in SELF_HOSTED_PROVIDERS
+    if provider not in SELF_HOSTED_PROVIDERS and not use_daily and not candidate.get('pricing_confirmed'):
         raise ValueError('Paid fallback model pricing is not confirmed.')
-    if provider not in SELF_HOSTED_PROVIDERS:
+    if provider not in SELF_HOSTED_PROVIDERS and not use_daily:
         amount = ((estimated_input*candidate.get('input_price_per_million',0)) + max_output*candidate.get('output_price_per_million',0))/1_000_000
         if amount > candidate.get('api_budget_usd',0):
             raise ValueError('Estimated model reply exceeds the configured API budget.')
@@ -230,9 +233,13 @@ def request_chat(candidate, messages, system, max_output, estimated_input):
         if provider in {'openai','gemini'} and candidate.get('reasoning_effort'):
             payload['reasoning_effort']=candidate['reasoning_effort']
     with httpx.Client(timeout=candidate.get("ollama_timeout_seconds", 240) if provider == "ollama" else 210, follow_redirects=False, trust_env=False) as client:
-        response = client.post(endpoint,headers=headers,json=payload)
-        response.raise_for_status()
-        data = response.json()
+        with reserve_chat(usage_store, candidate if use_daily else {}, payload, max_output) as settle:
+            response = client.post(endpoint,headers=headers,json=payload)
+            if use_daily and candidate.get('api_daily_budget_usd') is not None and 400 <= response.status_code < 500:
+                settle({'input_tokens': 0, 'output_tokens': 0})
+            response.raise_for_status()
+            data = response.json()
+            settle(data.get('usage'))
     if provider == 'anthropic':
         result = '\n'.join(x.get('text','') for x in data['content'] if x.get('type')=='text')
     elif provider in {'ollama','remote_ollama'}:

@@ -20,7 +20,7 @@ def redact_text(text: str) -> str:
     names = r"(?:password|passwd|access[_-]?token|refresh[_-]?token|api[_-]?key|secret|csrf[_-]?token|session[_-]?id)"
     text = re.sub(r"(?i)([\"']?"+names+r"[\"']?\s*[:=]\s*)([\"'])(.*?)(\2)",lambda m:m[1]+m[2]+"[REDACTED]"+m[2],text)
     text = re.sub(r"(?i)("+names+r"\s*=\s*)(?![\"'])[^&\r\n]+",r"\1[REDACTED]",text)
-    text = re.sub(r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b", "[REDACTED]", text)
+    text = re.sub(r"\b(?:hnk_[A-Za-z0-9_-]{24,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b", "[REDACTED]", text)
     return text
 
 

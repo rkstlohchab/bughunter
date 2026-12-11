@@ -64,3 +64,36 @@ test('Library groups resources by origin and course, and Move to folder saves th
  await expect.poll(()=>calls.length).toBe(1);
  expect(calls[0]).toEqual({ids:['v1'],author:'GH Academy',course:'Ultimate Game Hacking Course'});
 });
+
+test('expanded video folders stay within the window and keep their last row actions reachable', async ({ page }) => {
+  await chatFixture(page);
+  const course = 'Video training';
+  const longTitle = 'Lesson 01 ' + 'VeryLongRecordingName'.repeat(12);
+  const sources = Array.from({ length: 36 }, (_, index) => ({
+    id: 'video-' + (index + 1),
+    title: index === 0 ? longTitle : 'Lesson ' + String(index + 1).padStart(2, '0'),
+    filename: 'recording-' + (index + 1) + '.mp4',
+    status: 'ready',
+    created_at: '2026-11-21T09:00:00Z',
+    library_folder: folder('offline', course, { section: 'Videos' }),
+  }));
+  await page.route('http://127.0.0.1:8765/rpc', async route => {
+    if (route.request().method() === 'OPTIONS') return route.fallback();
+    const { id, method } = route.request().postDataJSON();
+    if (method !== 'sources.list') return route.fallback();
+    await route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { id, result: sources } });
+  });
+  await page.setViewportSize({ width: 1024, height: 680 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  const resources = page.getByRole('region', { name: course + ' resources' });
+  await expect(resources.getByRole('row')).toHaveCount(37);
+  for (const width of [1280, 900]) {
+    await page.setViewportSize({ width, height: 680 });
+    const bounds = await resources.boundingBox();
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+    const lastAction = resources.getByRole('button', { name: 'Delete Lesson 36', exact: true });
+    await lastAction.scrollIntoViewIfNeeded();
+    await expect(lastAction).toBeInViewport();
+  }
+});

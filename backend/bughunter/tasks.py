@@ -127,9 +127,13 @@ class TaskService:
     def describe(self, task, full=False):
         row = {**task}
         if task.get('kind') == 'website_audit' and isinstance(task.get('result'), dict):
-            from .scan_summary import outcome
-            summary = outcome(task['result'], task.get('status', 'unknown'))
-            row['result'] = {**task['result'], 'outcome': summary, 'summary': summary['conclusion']}
+            from .scan_summary import outcome, qa_summary
+            if task.get('routine_qa'):
+                result = {**task['result'], 'routine_qa': True}
+                row['result'] = {**result, 'qa_summary': qa_summary(result)}
+            else:
+                summary = outcome(task['result'], task.get('status', 'unknown'))
+                row['result'] = {**task['result'], 'outcome': summary, 'summary': summary['conclusion']}
         linked = self._linked(task)
         if linked:
             state = linked.get('status','unknown')

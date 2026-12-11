@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+import time
 import pytest
 from bughunter.app import Application
 from bughunter.scan_summary import markdown, outcome
@@ -32,6 +33,33 @@ def test_failed_scan_does_not_claim_complete_coverage():
     assert 'No exploitable vulnerability was demonstrated' in markdown({})
 
 
+def ranked_report():
+    obs = [{'kind':'content','title':'Directory index observed','path':p,'evidence_ids':['t_'+p]} for p in ['/d1','/d2']]
+    obs += [{'kind':'cors','title':'Credentialed CORS reflects an unrelated origin','path':'/api','evidence_ids':['t_api']},
+            {'kind':'configuration','title':'Content Security Policy header not observed','path':'/','evidence_ids':['t_root']},
+            {'kind':'configuration','title':'HSTS header not observed','path':'/h','evidence_ids':['t_h']},
+            {'kind':'content','title':'Verbose error details observed','path':'/err','evidence_ids':['t_err']},
+            {'kind':'configuration','title':'Explicit Referrer-Policy not observed','path':'/r','evidence_ids':['t_r']}]
+    pages = [{'path':p,'status':200} for p in ['/d1','/d2','/api','/','/h','/err','/r']]
+    return {'pages':pages,'observations':obs,'endpoints':[],'requests_sent':7,'checks':[]}
+
+
+def test_issues_ranked_by_severity_times_confidence_and_chat_shows_top_five():
+    result = outcome(ranked_report())
+    # Severity dominates, then confidence, then breadth: medium outranks low even when tentative.
+    assert [i['title'] for i in result['issues']] == [
+        'Directory index observed', 'Credentialed CORS reflects an unrelated origin',
+        'Verbose error details observed', 'Content Security Policy header not observed',
+        'HSTS header not observed', 'Explicit Referrer-Policy not observed']
+    assert result['issues'][0]['rank_score'] == 32 and result['issues'][0]['confidence'] == 'firm'
+    assert next(i for i in result['issues'] if i['kind'] == 'content' and 'Verbose' in i['title'])['confidence'] == 'tentative'
+    assert [t['title'] for t in result['top_issues']] == [i['title'] for i in result['issues'][:5]]
+    text = markdown(ranked_report())
+    assert 'Top findings to review (5 of 6' in text and '...and 1 more' in text
+    assert text.index('Directory index observed') < text.index('Content Security Policy header not observed')
+    assert 'Explicit Referrer-Policy not observed' not in text  # 6th-ranked item is beyond the top-5 shown in chat
+
+
 @pytest.fixture
 def app(tmp_path):
     instance=Application(tmp_path,primary=False)
@@ -40,7 +68,7 @@ def app(tmp_path):
 
 
 def test_scan_command_starts_once_with_visible_defaults_and_keeps_library_chat(app,monkeypatch):
-    app.store.set_setting('gateway',{'verified_at':10**12})
+    app.store.set_setting('gateway',{'verified_at':time.time(),'verified_protocols':['http','https']})
     started=[]
     def start(**params):
         started.append(params)

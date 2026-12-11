@@ -223,7 +223,9 @@ export default function ArtexPanel({ projectId, projects, stopped = false }: { p
           {project && <Code label="Recorded scope" value={projects.find(item => item.id === project)?.scope || []}/>}
           <Field label="Assessment goal"><textarea rows={3} value={goal} onChange={event => setGoal(event.target.value)}/></Field>
           <details><summary>Model profiles & limits</summary>
-            <p className="muted">No selection uses advanced engine’s active profile. CLI subscription sign-ins are not exported to advanced engine.</p>
+            <p className="muted">{status?.worker_inference?.provider === 'hinoki'
+              ? `No profile selection uses your saved Hinoki connection (${status.worker_inference.model || 'select a model in AI connections'}) for the planner and workers. Selecting profiles below overrides Hinoki.`
+              : 'No profile selection uses the advanced engine’s active profile. Select Hinoki in AI connections to use it for the planner and workers.'} Worker calls use the advanced engine’s token budgets. CLI subscription sign-ins are not exported.</p>
             {profiles.map(profile => <label className="artex-profile" key={profile.id}><input type="checkbox" checked={profileIds.includes(Number(profile.id))} onChange={event => setProfileIds(ids => event.target.checked ? [...ids, Number(profile.id)] : ids.filter(id => id !== Number(profile.id)))}/>{profile.name || profile.model} · {profile.provider} / {profile.model}</label>)}
             <label className="artex-profile"><input type="checkbox" checked={rotate} onChange={event => setRotate(event.target.checked)}/>Rotate workers across selected profiles</label>
             <Field label="Task timeout (seconds)"><input type="number" min={60} max={86400} value={timeout} onChange={event => setTimeout(Number(event.target.value))}/></Field>

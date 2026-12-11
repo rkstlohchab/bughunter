@@ -1,19 +1,18 @@
 import {expect,test} from '@playwright/test';
 import {chatFixture} from './chat-fixture';
 
-test('chat displays PentAGI history as read-only data', async ({page}) => {
+test('chat displays native assessment history as read-only data', async ({page}) => {
   const state = await chatFixture(page);
   const prompt = 'Show PentAGI flow history';
   const title = '[Review](https://example.test/)';
   await page.route('http://127.0.0.1:8765/rpc', async route => {
     if (route.request().method() === 'OPTIONS') return route.fallback();
     const {id, method, params} = route.request().postDataJSON();
-    if (method !== 'chat.pentagi_history') return route.fallback();
+    if (method !== 'chat.pentest_scan') return route.fallback();
     expect(params.message).toBe(prompt);
     const session = {id: 'chat_pentagi', title: prompt, messages: [
       {role: 'user', content: prompt},
-      {role: 'assistant', content: 'Recent flows from the connected PentAGI instance.',
-        pentagi_flows: [{id: '17', title, status: 'finished'}]},
+      {role: 'assistant', content: 'Native assessment history:\n\n- flow17 · `[Review](https://example.test/)` · completed'},
     ]};
     state.chats = [session];
     await route.fulfill({json: {id, result: session}, headers: {'Access-Control-Allow-Origin': '*'}});
@@ -22,11 +21,11 @@ test('chat displays PentAGI history as read-only data', async ({page}) => {
   await page.goto('/');
   await page.getByRole('button', {name: prompt, exact: true}).click();
   await page.getByRole('button', {name: 'Send', exact: true}).click();
-  const flows = page.getByRole('list', {name: 'Recent PentAGI flows'});
-  await expect(flows).toContainText(title + ' · finished');
+  const flows = page.locator('.conversation-message.assistant');
+  await expect(flows).toContainText(title + ' · completed');
   await expect(flows.getByRole('link')).toHaveCount(0);
   await page.reload();
-  await expect(flows).toContainText(title + ' · finished');
+  await expect(flows).toContainText(title + ' · completed');
   expect(state.calls.some(call => call.method === 'chat.agent' || call.method === 'chat.autopilot')).toBe(false);
 });
 

@@ -339,6 +339,11 @@ class PolicyService:
     def finish(self, id: str, response: dict | None = None, error: str | None = None, transmitted: bool = True) -> dict:
         def mutate(a, db):
             if a["status"] in {"cancelled", "denied", "unknown"}: return
+            if error and not transmitted:
+                stopped = db.execute("SELECT value FROM settings WHERE key='emergency_stop'").fetchone()
+                if stopped and json.loads(stopped[0]):
+                    a.update(status="cancelled", error="Emergency stop before transmission", completed_at=now())
+                    return
             a["status"] = "unknown" if error and transmitted and a["effect"] != "read_only" else "failed" if error else "completed"
             a["error"] = error
             a["response"] = response

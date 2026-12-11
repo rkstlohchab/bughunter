@@ -70,7 +70,10 @@ class ArtexChat:
             link = bridge.launch(scan_project['id'],
                 'Map the in-scope application and investigate evidence-backed issues. Report reproducible findings, control comparisons and coverage gaps.',
                 request_id, target_url=target)
-            answer.update(content=f"ARTEX accepted task #{link['task_id']} for {target}. It uses ARTEX’s configured model profiles. Review activity, evidence and approvals in the ARTEX workspace.", artex_task=link)
+            inference = link.get('inference') or {}
+            worker_model = ('Hinoki (' + inference['model'] + ') is bound to its planner and workers.'
+                            if inference.get('provider') == 'hinoki' else 'It uses ARTEX’s configured model profiles.')
+            answer.update(content=f"ARTEX accepted task #{link['task_id']} for {target}. {worker_model} Review activity, evidence and approvals in the ARTEX workspace.", artex_task=link)
         elif action == 'history':
             tasks = bridge.tasks(project_id=project_id)
             answer['content'] = ('ARTEX task history:\n\n' + '\n'.join(
@@ -87,4 +90,5 @@ class ArtexChat:
         if action == 'scan':
             self.store.put('artex_chat_request', {'id': 'artex_chat_' + params['request_id'],
                 'message': message, 'conversation_id': session_id, 'project_id': project_id, 'chat_id': saved['id']})
+        self.app.artex_reports.register_chat(saved)
         return saved

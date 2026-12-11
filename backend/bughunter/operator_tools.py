@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .model_selection import MODEL_SPECS
 from .store import new_id, now
 
 
@@ -177,20 +178,21 @@ class OperatorTools:
         if action=='catalog':return engine.catalog()
         if action=='profiles':return {'profiles':engine.profiles()}
         if action=='list':return {'flows':engine.list(project_id)}
-        if action=='status':
+        if action in {'status', 'export'}:
             if not flow_id:raise ValueError('Provide flow_id, or use action=list.')
             if (self.store.get('pentest_flow',flow_id) or {}).get('project_id')!=project_id:raise ValueError('Use a flow from this project.')
-            return engine.status(flow_id)
+            return engine.export(flow_id) if action == 'export' else engine.status(flow_id)
         self._write_allowed('pentest_flow_control')
         if not project_id:raise ValueError('Open this chat in the website\'s project to run a pentest flow.')
-        if action=='create':return engine.create(project_id,profile,goal,mode,start=True)
+        if action=='create':return engine.create(project_id,profile,goal,mode,start=True,
+                                                run_id=self.run_id,run_kind='operator_run')
         if flow_id and (self.store.get('pentest_flow',flow_id) or {}).get('project_id')!=project_id:
             raise ValueError('Use a flow from this project.')
         if action=='start':return engine.start(flow_id)
         if action=='stop':return engine.stop(flow_id)
         if action=='patch_subtasks':return engine.patch_subtasks(flow_id,subtasks or [])
         if action=='submit':return engine.submit(flow_id,message)
-        raise ValueError('action must be catalog, profiles, list, status, create, start, stop, patch_subtasks or submit.')
+        raise ValueError('action must be catalog, profiles, list, status, export, create, start, stop, patch_subtasks or submit.')
 
     def tbhm_methodology(self,section_id=None):
         project_id=self._task_project('tbhm_methodology')
@@ -383,7 +385,20 @@ class OperatorTools:
             run=self.check();self.app.harness.check(run['harness_id'],'files')
         run=self.check();session=self.app.harness.check(run['harness_id'])
         chat=self.store.get('chat',session['chat_id']) or {}
-        return self.app.harness.actions.call(method,params or {},project_id=chat.get('project_id'))
+        if method == 'pentest.create':
+            data = dict(params or {})
+            if data.get('project_id') not in (None, chat.get('project_id')):
+                raise ValueError('Use a flow from this project.')
+            return self.pentest_flow(action='create', profile=data.get('profile', 'web_app'),
+                                     goal=data.get('goal'), mode=data.get('mode', 'automation'))
+        if method in {'tools.probe','tools.crawl','tools.browser','tools.discover','tools.nuclei','findings.save'}:
+            params = {**(params or {}), 'run_id': self.run_id}
+            if method.startswith('tools.'):
+                self.app.tools.ensure_gateway(port=int(self.app.settings.get().get('gateway_port') or 8091))
+        result = self.app.harness.actions.call(method,params or {},project_id=chat.get('project_id'))
+        if method == 'testing.start' and result.get('advanced'):
+            self.app.artex_reports.track(result['advanced']['id'], chat_id=chat['id'])
+        return result
 
     def adapter_tools(self,query=''):
         self.authorize('adapter_tools')
@@ -395,6 +410,16 @@ class OperatorTools:
     def delegate_task(self,prompt,computer=False):
         self.authorize('delegate_task');run=self.check()
         return self.app.background_workers.start(run['harness_id'],prompt,computer)
+
+    def model_candidates(self, refresh=False, query='', offset=0, limit=30):
+        self.authorize('model_candidates')
+        from .model_selection import model_tools
+        return model_tools(self.app, self.check() or {}, project_id=self._task_project('model_candidates'), check=self.check).catalog(refresh, query, offset, limit)
+
+    def consult_model(self, candidate_id, prompt, reason):
+        project_id = self._task_project('consult_model')
+        from .model_selection import model_tools
+        return model_tools(self.app, self.check() or {}, project_id=project_id, check=self.check).consult(candidate_id, prompt, reason)
 
     def plugin_list(self):
         self.authorize('plugin_list')
@@ -745,6 +770,7 @@ def _summarize(result: Any) -> dict:
     return out
 
 TOOL_CAPABILITIES={
+ 'model_candidates':'app','consult_model':'app',
  'invoke_adapter':'shell','shell':'shell','http':'shell','code_exec':'shell',
  'file_read':'files','file_write':'files','assets_query':'app','vault_list':'shell',
  'desktop_status':'computer','desktop_background_input':'computer','desktop_tools':'computer','desktop_call':'computer','desktop_describe':'computer',
@@ -758,6 +784,7 @@ TOOL_CAPABILITIES={
  'agent_skills':'app','agent_skill_read':'app','rea_status':'app','rea_tools':'files','rea_call':'files','rea_evidence':'files',
 }
 HARNESS_TOOLS={'desktop_status','desktop_tools','desktop_call','desktop_describe','app_features','app_action','adapter_tools','install_plan','install_tool','install_status','install_search','delegate_task','worker_status','remember_context'}
+HARNESS_TOOLS.update({'model_candidates', 'consult_model'})
 HARNESS_TOOLS.update({'plugin_list','plugin_tools','plugin_call','web_search'})
 HARNESS_TOOLS.add('browser_workspace')
 HARNESS_TOOLS.add('desktop_background_input')
@@ -796,6 +823,8 @@ for name,description,properties,required in [
 ]:
     OperatorTools.TOOL_SPECS.append({'name':name,'description':description,'input_schema':{'type':'object','properties':properties,'required':required}})
 
+OperatorTools.TOOL_SPECS.extend({**spec, 'input_schema': spec['parameters']} for spec in MODEL_SPECS)
+
 GAME_SPECS=[
  ('game_targets','Inspect exact installed game targets and native executor availability.',{},[]),
  ('game_session','Bind this task to a measured running target. Never substitute the test target for a requested game.',{'target_id':{'type':'string'},'pid':{'type':'integer'}},['target_id']),
@@ -831,7 +860,7 @@ GAME_SPECS=[
 
 ]
 GAME_SPECS += [
- ('pentest_flow','Run an autonomous penetration test of the project\'s website using BugHunter\'s native PentAGI-style engine (no external server). action=create profile=web_app|ecommerce|api|network [goal] starts an autonomous flow that works recon -> enumeration -> analysis -> vulnerability discovery -> confirmation -> reporting through the scoped gateway, adapters (nmap/nuclei/ffuf/httpx/sqlmap), TBHM, route_review and site_monitor, recording findings. status/list track Flow->Task->SubTask->Action state; catalog shows every PentAGI role and function mapped to its native tool; profiles lists engagement types; patch_subtasks revises the plan; stop ends it; submit adds operator input after it pauses.',{'action':{'type':'string','enum':['catalog','profiles','list','status','create','start','stop','patch_subtasks','submit']},'profile':{'type':'string','enum':['web_app','ecommerce','api','network']},'goal':{'type':'string'},'mode':{'type':'string','enum':['automation','assistant']},'flow_id':{'type':'string'},'subtasks':{'type':'array','items':{'type':'object'}},'message':{'type':'string'}},[]),
+ ('pentest_flow','Native PentAGI-inspired assessment using this agent, shared Library and enabled project tools. create attaches a profile phase plan to this run; continue testing with your existing tools and permissions. No external server or child run is created. catalog maps responsibilities to tools; profiles lists engagement types; status/list track progress; export reads the report; patch_subtasks updates coverage; stop cancels execution; submit continues after it pauses.',{'action':{'type':'string','enum':['catalog','profiles','list','status','export','create','start','stop','patch_subtasks','submit']},'profile':{'type':'string','enum':['web_app','ecommerce','api','network']},'goal':{'type':'string'},'mode':{'type':'string','enum':['automation','assistant']},'flow_id':{'type':'string'},'subtasks':{'type':'array','items':{'type':'object'}},'message':{'type':'string'}},[]),
  ('site_monitor','Watch the user\'s deployed website for attacks using its access logs from any host (nginx/Apache, Vercel/Netlify log drains, Cloudflare, AWS ALB/CloudFront, GCP/Azure JSON). action=add_source path=<log file or folder> [watch=true interval_s=60] registers logs; ingest reads new lines and detects TBHM attacker techniques (sensitive file probes, traversal, SQLi/XSS/command/template injection, SSRF and open redirect attempts, scanners, content discovery bursts, fuzzing, login brute force, IDOR id enumeration, floods, host probing); summary/incidents report them with severity, sample requests, possibly-successful hits, the code fix and nginx/Cloudflare block rules; resolve marks an incident fixed/blocked/false_positive. Never changes the server.',{'action':{'type':'string','enum':['summary','incidents','sources','add_source','ingest','resolve']},'path':{'type':'string'},'source_id':{'type':'string'},'watch':{'type':'boolean'},'interval_s':{'type':'integer'},'min_severity':{'type':'string','enum':['info','low','medium','high','critical']},'incident_id':{'type':'string'},'status':{'type':'string','enum':['open','fixed','blocked','false_positive','accepted']},'note':{'type':'string'}},[]),
  ('route_review','Review the user\'s website source code route by route. action=review source=<local folder or https GitHub/GitLab/Bitbucket URL> finds every route (Express/Fastify/Hono, Next.js, SvelteKit, Remix, Flask, FastAPI, Django, Rails, Laravel, Spring, NestJS, Go, ASP.NET) and flags missing auth, missing ownership checks on id routes, unvalidated input, SQL built from input, server-side fetch of user URLs, command execution, file paths from input, open redirects, unsafe uploads, XSS sinks, unthrottled auth routes, mass assignment, permissive CORS and hard-coded secrets, each with file:line, fix, TBHM section and a live check. action=latest|summary|routes reads results. Flags are leads: read the handler, then confirm on the live site.',{'action':{'type':'string','enum':['latest','summary','routes','review']},'source':{'type':'string'},'review_id':{'type':'string'},'min_severity':{'type':'string','enum':['info','low','medium','high','critical']},'kind':{'type':'string'},'path_contains':{'type':'string'}},[]),
  ('tbhm_methodology','The Bug Hunter\'s Methodology (TBHM) for authorized website testing, from the stored Bug Hunter\'s Methodology Live decks. Without section_id: the phase outline (scope, recon, application analysis, vulnerability classes, reporting) with this project\'s coverage. With section_id: that section\'s checks, traffic rule, app tools to use, and cited slide and talk excerpts (deck title plus page). section_id=commerce_notes returns the Library\'s pricing, coupon, workflow-race and cart-ownership notes for cart and checkout testing.',{'section_id':{'type':'string'}},[]),

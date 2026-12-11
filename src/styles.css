@@ -734,6 +734,7 @@ main,.surface,.training-stack,.split-view,.inspector,.inspector-meta,.ce-stack,.
 .chat-task-workers{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;color:var(--muted);font-size:12px}
 .chat-task-workers strong{font-weight:500;color:var(--ink)}
 .chat-task-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chat-task-retry{display:flex;align-items:center;gap:8px;margin-top:12px}
 .chat-task-actions .button{font-size:12px;padding:7px 10px;min-height:36px;background:transparent}
 .chat-task-summary{margin-top:14px;line-height:1.7}.chat-task-summary>strong{font-size:12px;color:var(--muted);font-weight:500}
 .chat-task-summary p{white-space:pre-wrap;margin:6px 0;max-height:320px;overflow-y:auto}
@@ -745,6 +746,14 @@ main,.surface,.training-stack,.split-view,.inspector,.inspector-meta,.ce-stack,.
 .chat-task-details strong{font-size:12px;font-weight:500}
 .chat-task-details time{font-size:11px;color:var(--muted);white-space:nowrap}
 .chat-task-details pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:260px;overflow:auto;font-size:12px;margin:7px 0 0;line-height:1.6}
+.website-qa-results{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:14px;min-width:0;line-height:1.55}
+.website-qa-results h3{font-size:13px;color:var(--ink);margin:0 0 5px}
+.website-qa-results p,.website-qa-results ul{margin:4px 0;color:var(--muted)}
+.website-qa-results ul{padding-inline-start:20px}
+.website-qa-results .chat-task-details{margin-top:0}
+.website-qa-overview{padding:10px 12px;border:1px solid var(--line);background:var(--paper);border-radius:6px}
+.website-qa-response{width:100%;min-width:0}
+.website-qa-response .button{font-size:12px;min-height:34px;padding:5px 8px}
 .chat-task-picker{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;margin-bottom:10px}
 .chat-task-picker select{font-size:12px;min-height:36px;max-width:210px}
 .chat-home .conversation-icon-button{min-width:40px;min-height:40px}
@@ -1225,10 +1234,31 @@ main,.surface,.training-stack,.split-view,.inspector,.inspector-meta,.ce-stack,.
 .settings-categories button[aria-selected="true"]:hover{border-color:var(--accent)}
 .settings-category{padding-top:20px}
 .history-details>summary{font-size:14px;font-weight:500;padding:16px 22px}
-.library-folders{display:grid;gap:4px;padding:6px 20px 14px}
+.library-folders{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:6px 20px 14px}
+.library-origin,.library-folder{min-inline-size:0}
 .library-origin>summary,.library-folder>summary{cursor:pointer;display:flex;align-items:center;gap:7px;padding:10px 0;font-size:13px;color:var(--ink)}
 .library-origin>summary svg{color:var(--accent)}
 .library-origin+.library-origin{border-top:1px solid var(--line-soft)}
 .library-folder{margin-left:18px;border-left:1px solid var(--line);padding-left:12px}
 .library-folder>summary{font-size:12px}
 .library-folder .table-scroll{margin:0 0 10px}
+.library-resource-scroll{max-inline-size:100%;overscroll-behavior-inline:contain}
+.library-resource-scroll .table-title{min-inline-size:8rem;width:100%;overflow-wrap:anywhere}
+.library-resource-scroll .table-title>div{min-inline-size:0}
+.library-resource-scroll .table-title>svg{flex:none}
+.library-resource-scroll td.nowrap{white-space:normal;overflow-wrap:anywhere}
+.library-resource-scroll .resource-model-cell{min-inline-size:8rem;flex-wrap:wrap}
+.library-resource-scroll .resource-model-cell>span{overflow-wrap:anywhere}
+
+.ai-connection-card{max-width:620px}
+.ai-connection-form{display:grid;gap:18px;min-width:0}
+.ai-connection-form .provider-categories{margin-bottom:0}
+.ai-connection-form .field{margin:0}
+.ai-connection-form :is(input,select){min-height:44px}
+.ai-connection-inline,.ai-connection-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 16px}
+.ai-connection-inline>span{display:inline-flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere}
+.ai-credential-entry{display:grid;gap:8px}
+.ai-model-actions{justify-content:flex-end;margin-top:6px}
+.ai-model-actions .button{min-height:34px}
+.ai-connection-footer{padding-top:16px;border-top:1px solid var(--line)}
+.ai-connection-footer a{color:var(--accent);font-size:.875rem}

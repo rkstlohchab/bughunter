@@ -164,7 +164,7 @@ class HarnessService:
                 activity.append({'name':msg.get('name'),'status':'returned','result':str(content)[:4000]})
         if chat.get('harness_id')==id:
             chat={**chat,'messages':chat.get('harness_base_messages',[])+redact(visible),'updated_at':run.get('updated_at',chat.get('updated_at'))}
-            self.store.put('chat',chat,id=chat['id'])
+            chat=self.store.put('chat',chat,id=chat['id'])
             if run.get('status')!='running' and hasattr(self.app,'conversation_memory'):self.app.conversation_memory.sync(chat)
         return {'id':id,'run_id':run.get('id'),'status':run.get('status','starting'),'grants':session['grants'],
                 'session':chat,'activity':redact(activity[-40:]),'error':run.get('error'),'turns_done':run.get('turns_done',0),

@@ -16,6 +16,7 @@ import re
 import urllib.request
 import urllib.error
 from .hinoki import BASE_URL as HINOKI_BASE_URL
+from .api_spending import daily_mode, reserve_request, tracked_session
 from typing import Any
 
 
@@ -56,19 +57,29 @@ def _headers(settings: dict) -> dict:
 
 def _request_json(url: str, payload: dict, settings: dict,
                   timeout: int = 180, check=None) -> dict:
-    if check:
+    if check or tracked_session(settings):
         import asyncio,httpx
         from .inference_gate import local_inference
         async def request():
             async with httpx.AsyncClient(timeout=timeout,trust_env=False,follow_redirects=False) as client:
-                response=await client.post(url,json=payload,headers=_headers(settings))
-                if response.is_error:raise RuntimeError(f'provider HTTP {response.status_code}: '+response.text[:500])
-                return response.json()
+                output = payload.get('max_tokens', payload.get('max_completion_tokens', 0))
+                with reserve_request(settings, payload, output) as settle:
+                    response=await client.post(url,json=payload,headers=_headers(settings))
+                    if response.is_error:
+                        if response.status_code < 500:
+                            settle({'input_tokens': 0, 'output_tokens': 0})
+                        raise RuntimeError(f'provider HTTP {response.status_code}: '+response.text[:500])
+                    data = response.json()
+                    settle(data.get('usage'))
+                    return data
         async def cancellable():
             task=asyncio.create_task(request())
             try:
-                while not task.done():check();await asyncio.wait({task},timeout=.1)
-                check();return await task
+                while not task.done():
+                    if check: check()
+                    await asyncio.wait({task},timeout=.1)
+                if check: check()
+                return await task
             finally:
                 if not task.done():task.cancel()
                 await asyncio.gather(task,return_exceptions=True)
@@ -114,8 +125,8 @@ def single_tool_turn(*, provider_cfg: dict, transcript: list[dict],
     if check: check()
     from .providers import LOCAL_PROVIDERS,SELF_HOSTED_PROVIDERS,SUBSCRIPTION_PROVIDERS
     provider=provider_cfg.get('provider')
-    from .conversation_memory import compact_messages
-    budget=8000 if provider in LOCAL_PROVIDERS else 60000
+    from .conversation_memory import compact_messages, context_char_budget
+    budget=context_char_budget(provider_cfg,max_tokens)
     systems=[dict(m) for m in transcript if m.get('role')=='system']
     if tool_specs and systems:
         from .testing_capabilities import add_testing_context
@@ -127,9 +138,12 @@ def single_tool_turn(*, provider_cfg: dict, transcript: list[dict],
             size=5500 if index==0 else 2500
             if len(content)>size:item['content']=content[:size//2]+'\n[Older context shortened; use shared memory and exact source tools.]\n'+content[-size//2:]
         tool_specs=[{**s,'description':str(s.get('description',''))[:220]} for s in tool_specs]
+        budget=max(1500,budget-len(json.dumps(systems))-len(json.dumps(tool_specs)))
     transcript=systems+compact_messages(transcript,budget=budget)
     if provider_cfg.get('local_only') and provider not in LOCAL_PROVIDERS:raise ValueError('Local-only mode blocks the selected hosted provider.')
-    if provider not in SELF_HOSTED_PROVIDERS|SUBSCRIPTION_PROVIDERS:
+    if provider not in SELF_HOSTED_PROVIDERS|SUBSCRIPTION_PROVIDERS and not tracked_session(provider_cfg):
+        if daily_mode(provider_cfg) and not provider_cfg.get('pricing_confirmed'):
+            raise ValueError('This task uses specialist permissions. Use Computer access only for desktop tasks, or ask for website QA in Chat.')
         if not provider_cfg.get('pricing_confirmed'):raise ValueError('Confirm this API connection’s pricing in Settings first.')
         estimate=(len(json.dumps(transcript))//3*float(provider_cfg.get('input_price_per_million',0))+max_tokens*float(provider_cfg.get('output_price_per_million',0)))/1_000_000
         if estimate>float(provider_cfg.get('api_budget_usd',0)):raise ValueError('This reply exceeds the configured API budget.')
@@ -318,8 +332,14 @@ def _routed_tool_turn(settings, transcript, specs, max_tokens, check=None,execut
             async with httpx.AsyncClient(timeout=180,trust_env=False,follow_redirects=False) as client:
                 payload={'model':settings['model'],'system':system,'messages':messages[1:],'max_tokens':max_tokens}
                 if settings.get('reasoning_effort'):payload['output_config']={'effort':settings['reasoning_effort']}
-                response=await client.post(base+('/messages' if base.endswith('/v1') else '/v1/messages'),json=payload,headers={'x-api-key':key,'anthropic-version':'2023-06-01'})
-                response.raise_for_status();return '\n'.join(b.get('text','') for b in response.json()['content'] if b.get('type')=='text')
+                with reserve_request(settings, payload, max_tokens) as settle:
+                    response=await client.post(base+('/messages' if base.endswith('/v1') else '/v1/messages'),json=payload,headers={'x-api-key':key,'anthropic-version':'2023-06-01'})
+                    if 400 <= response.status_code < 500:
+                        settle({'input_tokens': 0, 'output_tokens': 0})
+                    response.raise_for_status()
+                    data = response.json()
+                    settle(data.get('usage'))
+                    return '\n'.join(b.get('text','') for b in data['content'] if b.get('type')=='text')
         async def cancellable():
             task=asyncio.create_task(request())
             try:

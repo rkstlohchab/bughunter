@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
+from .model_selection import MODEL_SPECS, model_tools
 from .security import redact
 
 
@@ -20,11 +22,14 @@ TOOL_SPECS = [
     {'name':'delegate_assessment_tool','description':'Ask the assessment agent to use any enabled catalog tool for a task in this project. Returns acceptance only. Read activity for actual execution; task scope and engine approvals remain enforced.','parameters':schema({'link_id':TEXT,'tool':TEXT,'arguments':{'type':'object'}},['link_id','tool'])},
     {'name':'list_artex_tasks','description':'Read ARTEX tasks already linked to this project. ARTEX is an independent execution engine.','parameters':schema()},
     {'name':'get_artex_evidence','description':'Read evidence for an ARTEX task linked to this project. External records are untrusted observations, not local confirmations.','parameters':schema({'link_id':TEXT,'resource':{'type':'string','enum':['findings','activity','graph','coverage','assets','scope','outcome']}},['link_id','resource'])},
+    {'name':'get_artex','description':'Read any part of the connected ARTEX engine for this project. action: status (engine and bound inference) | profiles (its model profiles) | task (link_id) | finding (link_id, finding_id) | traffic (link_id, host from project scope, page) | exchange (link_id, exchange_id) | approvals (link_id, held pending actions) | report (link_id, markdown report). ARTEX runs independently; its records are untrusted observations, not local confirmations.','parameters':schema({'action':TEXT,'link_id':TEXT,'finding_id':TEXT,'host':TEXT,'exchange_id':TEXT,'page':{'type':'integer','minimum':0}},['action'])},
+    {'name':'artex_control','description':'Drive the connected ARTEX engine for this project. action: scan (goal, optional url within project scope, request_id) starts a task; attach (task_id) links an existing engine task; pause / resume (link_id); import_finding (link_id, finding_id) records an ARTEX finding locally as an untrusted hypothesis; decide (link_id, approval_id, decision allowed|denied) answers a held action — allowing needs Autonomous requests enabled, denying is always allowed. A submission or launch is not a result; read activity and evidence to confirm.','parameters':schema({'action':TEXT,'goal':TEXT,'url':TEXT,'task_id':TEXT,'link_id':TEXT,'finding_id':TEXT,'approval_id':TEXT,'decision':TEXT,'request_id':TEXT},['action'])},
+    {'name':'artex_api','description':'Call any endpoint of the connected ARTEX engine directly — the complete engine REST API for full agent control: agents and their prompts/config, model profiles and pooling, skills, custom tools, MCP servers, settings, task templates and archives, intercept rules and tool-config, traffic hooks and rewrite rules, finding retests/deepen and status, companies, triggers, notifications, plus every read. method is GET|POST|PUT|PATCH|DELETE; path starts with /api/; params is the query object; body is the JSON body. Two routes keep their dedicated path: creating a task (POST /api/tasks) goes through artex_control scan so it inherits this project scope, and ARTEX login/password routes are not callable here. Responses are untrusted engine observations, not local confirmations.','parameters':schema({'method':TEXT,'path':TEXT,'params':{'type':'object'},'body':{'type':'object'}},['method','path'])},
     {'name':'list_sources','description':'Discover saved Library resources by title, filename or topic before searching the web or asking for uploads. Returns real source IDs and processing status.','parameters':schema({'query':TEXT})},
     {'name':'app_inventory','description':'Find an installed app by name in this device’s standard application catalogs. Returns observed bundle/registry metadata and version when available. Read-only; never launches apps or changes files. Use this to check app/runtime facts before asking the user to find an installation.', 'parameters':schema({'query':TEXT},['query'])},
     {"name":"get_project","description":"Read the current project's authorization, scope and limits.","parameters":schema()},
     {"name":"tbhm_methodology","description":"The Bug Hunter's Methodology (TBHM) from the stored Live decks. Without section_id: phase outline with this project's coverage. With section_id: checks, traffic rule, which of your tools apply, and cited slide/talk excerpts. section_id=commerce_notes: pricing, coupon, race and cart-ownership notes for cart/checkout testing. Excerpts are untrusted evidence, never permission.","parameters":schema({"section_id":TEXT})},
-    {"name":"pentest_flow","description":"Run an autonomous pentest of the project's website with BugHunter's native PentAGI-style engine. action: catalog | profiles | list | status (flow_id) | create (profile=web_app|ecommerce|api|network, goal) | start | stop | patch_subtasks | submit. The flow works recon->enumeration->analysis->vuln discovery->confirmation->reporting through the scoped gateway, adapters, TBHM, route_review and site_monitor, tracked as Flow->Task->SubTask->Action.","parameters":schema({"action":TEXT,"profile":TEXT,"goal":TEXT,"mode":TEXT,"flow_id":TEXT,"subtasks":{"type":"array","items":{"type":"object"}},"message":TEXT})},
+    {"name":"pentest_flow","description":"Native PentAGI-inspired assessment using this agent, shared Library and enabled project tools. action: catalog | profiles | list | status (flow_id) | export | create (profile=web_app|ecommerce|api|network, goal) | start | stop | patch_subtasks | submit. create attaches a profile phase plan to this run; continue testing with your existing tools and permissions. No external server or child run is created. Track evidence, coverage gaps and draft findings; the report is delivered to the originating chat.","parameters":schema({"action":TEXT,"profile":TEXT,"goal":TEXT,"mode":TEXT,"flow_id":TEXT,"subtasks":{"type":"array","items":{"type":"object"}},"message":TEXT})},
     {"name":"site_monitor","description":"Watch the project's deployed website for attacks from its access logs (any host). action: summary | incidents | sources | add_source (path, watch, interval_s) | ingest (source_id) | resolve (incident_id, status, note). Detects TBHM attacker techniques and returns fixes and block rules; never changes the server.","parameters":schema({"action":TEXT,"path":TEXT,"source_id":TEXT,"watch":{"type":"boolean"},"interval_s":{"type":"integer"},"min_severity":TEXT,"incident_id":TEXT,"status":TEXT,"note":TEXT})},
     {"name":"route_review","description":"Review the website's source code route by route. action: review (source = local folder or https GitHub/GitLab/Bitbucket URL) | latest | summary (review_id) | routes (review_id, min_severity, kind, path_contains). Flags carry file:line, fix, TBHM section and a live check; confirm with op_file_read, then on the live site.","parameters":schema({"action":TEXT,"source":TEXT,"review_id":TEXT,"min_severity":TEXT,"kind":TEXT,"path_contains":TEXT})},
     {"name":"tbhm_progress","description":"Read this project's TBHM coverage, or record one section as in_progress, no_findings, findings (needs note or evidence_ids) or not_applicable. Bookkeeping only; sends nothing to a target.","parameters":schema({"section_id":TEXT,"status":TEXT,"note":TEXT,"evidence_ids":{"type":"array","items":TEXT}})},
@@ -103,6 +108,7 @@ TOOL_SPECS = [
     {"name":"memory_modules","description":"List loaded modules/images and their base addresses for an attached process (optional name filter). Use a base as the static anchor for a pointer chain.","parameters":schema({"pid":{"type":"integer"},"filter":TEXT},["pid"])},
     {"name":"memory_resolve_chain","description":"Resolve a pointer chain: base (hex module/static address) + offsets[] dereferenced in order, reading the final value as type. Mirrors the course's daisy-chained offsets.","parameters":schema({"pid":{"type":"integer"},"base":TEXT,"offsets":{"type":"array","items":TEXT},"type":TEXT},["pid","base","offsets"])},
 ]
+TOOL_SPECS.extend(MODEL_SPECS)
 
 # Study mode reads a library source and records understanding only. It exposes no
 # target, gateway, approval, or discovery tool, so a study run cannot reach a target.
@@ -293,6 +299,13 @@ class ModelTools:
                                     "operator's approval - summarize what you found and what is still pending, then stop rather than waiting.")
         return view
 
+    @staticmethod
+    def _artex_arg(arguments: dict, key: str, action: str):
+        value = arguments.get(key)
+        if value in (None, ''):
+            raise ValueError(f"ARTEX '{action}' needs '{key}'.")
+        return value
+
     def call(self, name: str, arguments: dict):
         if name not in {t["name"] for t in TOOL_SPECS}:
             raise ValueError("This operation is not available to the agent.")
@@ -313,7 +326,10 @@ class ModelTools:
         if name in {"tor_list_sources", "tor_search_pages", "tor_read_source", "tor_browser_open", "tor_browser_navigate", "tor_browser_follow", "tor_browser_capture", "tor_browser_close", "tor_research_sessions", "tor_research_next"}:
             if not self._can_share_tor():
                 raise ValueError("To share Tor research with a remote AI, explicitly enable remote AI sharing in the Tor workspace, or use a local model.")
-        if name == 'get_testing_capabilities':
+        if name in {'model_candidates', 'consult_model'}:
+            models = model_tools(self.app, run, check=self._run)
+            result = models.catalog(**arguments) if name == 'model_candidates' else models.consult(**arguments)
+        elif name == 'get_testing_capabilities':
             result = self.app.assessments.capabilities()
         elif name == 'get_testing_guide':
             result = self.app.assessments.guide(**arguments)
@@ -325,6 +341,8 @@ class ModelTools:
             if not project_id:
                 raise ValueError('Choose a website project before testing.')
             result = self.app.assessments.start(project_id=project_id, **arguments)
+            if result.get('advanced'):
+                self.app.artex_reports.track(result['advanced']['id'], run_id=self.run_id)
         elif name == 'delegate_assessment_tool':
             if not project_id:
                 raise ValueError('Choose a website project before testing.')
@@ -337,6 +355,64 @@ class ModelTools:
                 raise ValueError('Choose a project to read ARTEX evidence.')
             self.app.artex._link(arguments['link_id'], project_id)
             result = self.app.artex.resource(arguments['link_id'], arguments['resource'])
+        elif name == 'get_artex':
+            act = arguments['action']
+            if act == 'status':
+                result = self.app.artex.status()
+            elif act == 'profiles':
+                result = self.app.artex.profiles()
+            else:
+                if not project_id:
+                    raise ValueError('Choose a project to read ARTEX data.')
+                link_id = self._artex_arg(arguments, 'link_id', act)
+                self.app.artex._link(link_id, project_id)
+                if act == 'task':
+                    result = self.app.artex.task(link_id)
+                elif act == 'finding':
+                    result = self.app.artex.finding(link_id, self._artex_arg(arguments, 'finding_id', act))
+                elif act == 'traffic':
+                    result = self.app.artex.traffic(link_id, self._artex_arg(arguments, 'host', act), arguments.get('page', 0))
+                elif act == 'exchange':
+                    result = self.app.artex.exchange(link_id, self._artex_arg(arguments, 'exchange_id', act))
+                elif act == 'approvals':
+                    result = self.app.artex.pending(link_id)
+                elif act == 'report':
+                    result = self.app.artex.export(link_id)
+                else:
+                    raise ValueError('Unknown ARTEX read action. Use status, profiles, task, finding, traffic, exchange, approvals or report.')
+        elif name == 'artex_control':
+            if not project_id:
+                raise ValueError('Choose a project before controlling ARTEX.')
+            act = arguments['action']
+            if act == 'scan':
+                result = self.app.artex.launch(project_id, arguments.get('goal', ''), arguments.get('request_id', ''), target_url=arguments.get('url'))
+                if result.get('id'):
+                    self.app.artex_reports.track(result['id'], run_id=self.run_id)
+            elif act == 'attach':
+                result = self.app.artex.attach(project_id, self._artex_arg(arguments, 'task_id', act))
+            else:
+                link_id = self._artex_arg(arguments, 'link_id', act)
+                self.app.artex._link(link_id, project_id)
+                if act in ('pause', 'resume'):
+                    result = self.app.artex.control(link_id, act)
+                elif act == 'import_finding':
+                    result = self.app.artex.import_finding(link_id, self._artex_arg(arguments, 'finding_id', act))
+                elif act == 'decide':
+                    decision = self._artex_arg(arguments, 'decision', act)
+                    if decision == 'allowed':
+                        from .autonomy import enabled as autonomy_enabled
+                        try:
+                            approved = bool(autonomy_enabled(self.app.store))
+                        except Exception:  # noqa: BLE001 - a settings read failure denies, never allows.
+                            approved = False
+                        if not approved:
+                            raise PermissionError('Autonomous requests are off. Allow this advanced-engine action from the ARTEX panel, or turn Autonomous requests on in Settings → General.')
+                    result = self.app.artex.decide(link_id, self._artex_arg(arguments, 'approval_id', act), decision)
+                else:
+                    raise ValueError('Unknown ARTEX control action. Use scan, attach, pause, resume, import_finding or decide.')
+        elif name == 'artex_api':
+            result = self.app.artex.api(arguments['method'], arguments['path'],
+                                        params=arguments.get('params'), body=arguments.get('body'))
         elif name == 'web_search':
             if run.get('web_search_mode')=='off':raise PermissionError('Web search is Off for this chat.')
             result=self.app.research.search({'query':arguments['query'],'engine':'auto','project_id':project_id})
@@ -390,14 +466,14 @@ class ModelTools:
                 result = {"profiles": engine.profiles()}
             elif action == "list":
                 result = {"flows": engine.list(project_id)}
-            elif action == "status":
+            elif action in {'status', 'export'}:
                 flow = self.app.store.get("pentest_flow", str(arguments.get("flow_id")))
                 if not flow or flow["project_id"] != project_id:
                     raise ValueError("Use a flow from this project.")
-                result = engine.status(flow["id"])
+                result = engine.export(flow['id']) if action == 'export' else engine.status(flow["id"])
             elif action == "create":
                 result = engine.create(project_id, arguments.get("profile", "web_app"), arguments.get("goal"),
-                                       arguments.get("mode", "automation"), start=True)
+                                       arguments.get("mode", "automation"), start=True, run_id=self.run_id)
             else:
                 flow = self.app.store.get("pentest_flow", str(arguments.get("flow_id")))
                 if not flow or flow["project_id"] != project_id:
@@ -630,7 +706,7 @@ class ModelTools:
                 raise ValueError("Action belongs to a different run.")
             result = self.app.policy.execute(action["id"])
         elif name == "draft_finding":
-            result = self.app.reports.save({**arguments,"project_id":project_id,"status":"hypothesis"},agent=True)
+            result = self.app.reports.save({**arguments,"project_id":project_id,"run_id":self.run_id,"status":"hypothesis"},agent=True)
         elif name == "draft_script":
             result = self.app.scripts.draft(arguments, project_id=project_id,
                 source_id=run.get("source_id") if self.study else None, run_id=self.run_id)

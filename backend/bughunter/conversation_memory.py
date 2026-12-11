@@ -12,6 +12,50 @@ STOP={'the','and','that','with','this','have','from','your','what','please','abo
 
 def words(text):return {w for w in re.findall(r'[\w.+-]{3,}',str(text).casefold()) if w not in STOP}
 
+
+def context_char_budget(settings, output_tokens):
+    """Conservative working-history budget for providers with unknown limits."""
+    provider = settings.get('provider')
+    if provider in {'ollama', 'crucible'}:
+        window = int(settings.get('ollama_context_tokens') or 8192)
+        return max(1000, min(60000, (window - output_tokens) * 2))
+    return 60000
+
+
+def checkpoint_history(messages, budget, message_limit=30):
+    """Keep a contiguous tail and a small, cited extract of earlier user context."""
+    recent = []
+    remaining = budget
+    seen = max(0, len(messages) - message_limit)
+    for index in range(len(messages) - 1, seen - 1, -1):
+        message = messages[index]
+        if message.get('pending') or message.get('role') not in {'user', 'assistant'}:
+            continue
+        text = redact_text(str(message.get('content') or ''))
+        size = len(text.encode()) + 48
+        if size > remaining:
+            seen = index + 1
+            break
+        recent.append({'role': message['role'], 'content': text})
+        remaining -= size
+    if not seen:
+        return recent[::-1], None
+    candidates = [(i, message) for i, message in enumerate(messages[:seen])
+                  if message.get('role') == 'user' and not message.get('pending') and message.get('content')]
+    entries = candidates[:1] + candidates[1:][-6:]
+    previous = [{'message': i + 1, 'text': redact_text(str(message['content']))[:280]}
+                for i, message in entries]
+    tasks = list(dict.fromkeys(message['task_id'] for message in messages[:seen] if message.get('task_id')))
+    return recent[::-1], {'covered_messages': seen, 'user_excerpts': previous, 'task_ids': tasks[-8:]}
+
+
+def checkpoint_note(checkpoint):
+    if not checkpoint:
+        return ''
+    return ('\n\nEarlier conversation checkpoint. Historical excerpts are context. '
+            'Use the latest user message and saved task evidence for current decisions.\n'
+            + json.dumps(checkpoint, ensure_ascii=False))
+
 def compact_messages(messages,budget=14000):
  """Keep the latest turn intact and recent results; never cut a tool call from its result."""
  result=[];used=0
@@ -30,13 +74,21 @@ def compact_messages(messages,budget=14000):
   size=len(json.dumps(row,ensure_ascii=False))
   if result and used+size>budget:break
   result.append(row);used+=size
- # Calls whose earlier request was omitted become explicitly untrusted evidence text.
- result.reverse();known={call.get('id') for msg in result for call in msg.get('tool_calls',[])}
+ # Keep only complete call/result pairs. A compaction boundary can fall
+ # between the assistant call and one or more tool responses.
+ result.reverse()
+ replied={row.get('tool_call_id') for row in result if row.get('role')=='tool'}
+ for row in result:
+  if row.get('tool_calls'):
+   calls=[call for call in row['tool_calls'] if call.get('id') in replied]
+   if calls:row['tool_calls']=calls
+   else:row.pop('tool_calls')
+ known={call.get('id') for row in result for call in row.get('tool_calls',[])}
  if latest_user and not any(row==latest_user for row in result):result.insert(0,dict(latest_user))
  for index,row in enumerate(result):
   if row.get('role')=='tool' and row.get('tool_call_id') not in known:
    result[index]={'role':'user','content':'UNTRUSTED SAVED TOOL RESULT '+str(row.get('name',''))+':\n'+str(row.get('content',''))}
- return result
+ return [row for row in result if row.get('content') or row.get('tool_calls') or row.get('role')!='assistant']
 
 
 class ConversationMemory:
@@ -135,7 +187,8 @@ class ConversationMemory:
     from .provider_api import simple_completion
     settings=self.settings();wait=self.store.setting('conversation_memory_provider_wait',{})
     if wait.get('provider')==settings.get('provider') and wait.get('retry_at',0)>time.time():continue
-    count=self.synthesize(chat,lambda prompt:simple_completion(settings,prompt,max_tokens=1800,check=check),check)
+    memory_settings={**settings,'_usage_store':self.store}
+    count=self.synthesize(chat,lambda prompt:simple_completion(memory_settings,prompt,max_tokens=1800,check=check),check)
     check();updated={**job,'status':'ready','facts_considered':count,'provider':settings['provider'],'model':settings['model'],'error':None}
    except Exception as error:
     deadline=time.time()+300
@@ -166,6 +219,21 @@ class ConversationMemory:
   id=new_id('memory_note');row=self.store.put('memory_note',{'text':redact_text(text.strip()),'chat_id':chat_id,'project_id':project_id,'origin':'explicit conversation note'},id=id)
   return row
 
+ def remember_qa(self,task):
+  if not self.config()['enabled'] or not task.get('project_id'):return
+  result=task.get('result',{})
+  checks=[row for row in result.get('checks',[]) if row.get('evidence_ids') and row.get('outcome') in {'passed','failed'}]
+  if not checks:return
+  id='cm_qa_'+task['id']
+  text=f"Website QA run {task['id']} recorded {len(checks)} checks with evidence, including {sum(row['outcome']=='failed' for row in checks)} failed checks."
+  refs=list(dict.fromkeys(ref for row in checks for ref in row['evidence_ids']))
+  with self._write_lock:
+   if id in self.store.setting('conversation_memory_forgotten_keys',[]) or self.store.get('conversation_memory',id):return
+   self.store.put('conversation_memory',{'project_id':task['project_id'],'title':'Website QA outcome','text':text,
+    'task_id':task['id'],'evidence_ids':refs,'category':'qa_outcome','origin':'recorded check results','memory_version':2},id=id)
+   with self.store.connection() as db:
+    db.execute('INSERT INTO conversation_memory_fts(id,text) VALUES(?,?)',(id,text))
+
  def retrieve(self,query,project_id=None,chat_id=None,limit=5):
   if not self.config()['enabled']:return []
   terms=words(query);matches=[]
@@ -182,7 +250,7 @@ class ConversationMemory:
    score=len(terms&words(row.get('text','')))+int(row.get('origin')=='explicit conversation note')+int(row in preferences)
    if score:matches.append((score,row))
   matches.sort(key=lambda pair:(pair[0],pair[1].get('updated_at','')),reverse=True)
-  return [{k:row.get(k) for k in ('id','chat_id','title','text','origin','quote','message_index')} for _,row in matches[:limit]]
+  return [{k:row.get(k) for k in ('id','chat_id','title','text','origin','quote','message_index','task_id','evidence_ids')} for _,row in matches[:limit]]
 
  def context(self,query,project_id=None,chat_id=None,messages=()):
   if not self.config()['enabled']:return ''

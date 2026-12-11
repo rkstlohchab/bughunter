@@ -190,6 +190,8 @@ class Application:
         self._lock = threading.RLock()
         self._claude_cache = None
         self._claude_cache_time = 0
+        from .artex_reports import ArtexReportDelivery
+        self.artex_reports = ArtexReportDelivery(self)
         if primary:
             self.policy.recover()
             self.runs.recover()
@@ -203,6 +205,7 @@ class Application:
                 # Bundled references are optional; they must never prevent startup.
                 self.store.event('reference_pack.seed_failed', {'error': str(error)[:300]})
             self.store.event('system.startup_ready', {'message':'New tasks enabled; interrupted work was not replayed.'})
+            self.artex_reports.start()
 
     @property
     def tools(self):
@@ -517,6 +520,11 @@ class Application:
             return inspect_task(str(p.get('kind','chat')), settings=self.settings.get(),
                 credentials=self.settings.credentials(), dependencies=inventory(self.store.setting('tool_locations', {})),
                 project=project, gateway=self.store.setting('gateway', {}))
+        if method == 'settings.qa_browser':
+            self.store.require_desktop_owner()
+            if type(p.get('enabled')) is not bool:
+                raise ValueError('Choose whether to install Chromium automatically for website QA.')
+            return {'enabled': self.store.set_setting('qa_auto_install_browser', p['enabled'])}
         if method == "system.status":
             if self._claude_cache is None or time.monotonic()-self._claude_cache_time > 30:
                 self._claude_cache = claude_status()
@@ -524,7 +532,8 @@ class Application:
             return {"version":"0.1.0","platform":platform.system(),"architecture":platform.machine(),
                 "data_dir":str(self.store.root),"provider":self.settings.get()["provider"],"claude":self._claude_cache,
                 "emergency_stop":self.store.setting("emergency_stop",False),
-                "autonomy_mode":bool(self.store.setting("autonomy_mode",True))}
+                "autonomy_mode":bool(self.store.setting("autonomy_mode",True)),
+                "qa_auto_install_browser": self.store.setting('qa_auto_install_browser', False)}
         if method == "dashboard.get":
             return {"counts":{kind:len(self.store.list(kind)) for kind in ("project","source","traffic","test","action","finding","run")},
                 "pending_approvals":len(self.store.list("action",status="pending_approval")),
@@ -627,6 +636,11 @@ class Application:
         settings = self.settings.get()
         profile = self.store.setting('provider_connections', {}).get(provider, {})
         patch = {**profile, "provider": provider, "model": model}
+        if (provider, model) != (settings['provider'], settings['model']):
+            patch.setdefault('api_spending_mode', 'legacy')
+            patch.setdefault('api_daily_budget_usd', None)
+            if patch['api_daily_budget_usd'] is not None and profile.get('model') != model:
+                raise ValueError('Choose this model in Settings and verify its rates to keep your daily budget.')
         patch['reasoning_effort']=(settings.get('reasoning_effort','') if (provider,model)==(settings['provider'],settings['model'])
                                   else profile.get('reasoning_effort','') if profile.get('model')==model else '')
         if reasoning_effort is not None:patch['reasoning_effort']=reasoning_effort
@@ -762,7 +776,6 @@ class Application:
     def setup_status(self):
         """Passive setup check: opening Settings must not start tools or change settings."""
         from .tool_readiness import inventory
-        import time
         steps = []
         def add(key, label, ready, detail):
             steps.append({'key': key, 'label': label, 'status': 'done' if ready else 'optional', 'detail': detail})
@@ -774,8 +787,7 @@ class Application:
             'Ollama is running.' if media.get('ollama_running') else 'Optional: start Ollama when you want local models.')
         add('ffmpeg', 'Audio and video', bool(media.get('ffmpeg')),
             'FFmpeg is available.' if media.get('ffmpeg') else 'Optional: install FFmpeg for audio/video sources.')
-        gateway = self.store.setting('gateway', {})
-        ready = bool(gateway.get('verified_at') and time.time() - gateway['verified_at'] < 300)
+        ready = self.tools.gateway_ready()
         add('gateway', 'Website connection', ready,
             'Gateway verified.' if ready else 'Chat connects the gateway when you start a website review.')
         return {'steps': steps, 'summary': 'Status checked. No tools were started or settings changed.',
@@ -873,14 +885,8 @@ class Application:
         if self.store.setting("emergency_stop",False):raise ValueError("Automatic setup stopped.")
         # 4. Policy gateway (needed for live web testing).
         try:
-            import time as _t
-            gateway = self.store.setting("gateway", {})
-            fresh = gateway.get("verified_at") and _t.time() - gateway["verified_at"] < 300
-            if not fresh:
-                port = int(self.settings.get().get("gateway_port") or 8091)
-                self.tools.gateway_start(port=port)
-                self.tools.gateway_verify_direct()
-            record("gateway", "Connect web-testing gateway", "done", "Built-in local gateway is running and verified.")
+            self.tools.ensure_gateway(port=int(self.settings.get().get("gateway_port") or 8091))
+            record("gateway", "Connect web-testing gateway", "done", "HTTP and HTTPS probes passed.")
         except Exception as exc:
             record("gateway", "Connect web-testing gateway", "optional",
                    "Could not auto-connect the gateway. It is only needed to send live web requests; everything else works without it.")
@@ -969,6 +975,7 @@ class Application:
         if project.get("lab_project"):
             self.lab.stop()
         kinds = ("traffic","test","action","finding","run","asset","observation","script_draft","reviewed_skill","work_task","work_task_event","research_watch","research_discovery","mapping_research","mapping_candidate","mapping_check","mapping_chat","web_endpoint","artex_task","artex_request","artex_chat_request","testing_request","testing_start")
+        kinds += ('website_qa_request', 'conversation_memory', 'memory_note', 'artex_report_delivery', 'pentest_flow', 'pentest_chat_request', 'model_consultation')
         counts = {kind:len(self.store.list(kind,project_id=id)) for kind in kinds}
         with self.store.connection(immediate=True) as db:
             db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",("deleted_project:"+id,"true"))
@@ -977,6 +984,7 @@ class Application:
             db.execute("DELETE FROM adapter_tickets WHERE project_id=?",(id,))
             db.execute("DELETE FROM request_budgets WHERE bucket=?",(f"manual:{id}",))
             for run in runs: db.execute("DELETE FROM request_budgets WHERE bucket=?",(run["id"],))
+            db.execute("DELETE FROM conversation_memory_fts WHERE id IN (SELECT id FROM entities WHERE kind='conversation_memory' AND json_extract(data,'$.project_id')=?)", (id,))
             for kind in kinds: db.execute("DELETE FROM entities WHERE kind=? AND json_extract(data,'$.project_id')=?",(kind,id))
             db.execute("DELETE FROM entities WHERE kind='project' AND id=?",(id,))
         workspace = (self.store.root/"workspaces").resolve()
@@ -996,6 +1004,7 @@ class Application:
         return {"id":id,"deleted":True,"removed":counts,"library_preserved":True,"exported_files_preserved":True}
 
     def shutdown(self):
+        self.artex_reports.close()
         self.rea.cancel_all()
         self.conversation_memory.close()
         # Mark shutdown before cancelling provider transports so checkpoints requeue,

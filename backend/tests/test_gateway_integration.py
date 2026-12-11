@@ -34,7 +34,11 @@ def gateway(tmp_path):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if self.path == "/api/page":
+            if self.path == "/api/qa":
+                body = b'<html lang="en"><body><a href="/api/qa/broken">Broken link</a><a href="/api/qa/data">Data</a><a href="/excluded">Excluded</a><img src="/image" alt=""></body></html>'
+            elif self.path == "/api/qa/data":
+                body = b'{"value":'
+            elif self.path == "/api/page":
                 body = b'<html><title>Owned shop</title><form action="/api/cart" method="POST"><input name="quantity" value="1"><button>Update cart</button></form></html>'
             elif self.path == '/api/discovery':
                 body = b'<html><script src="/api/public/discover.js"></script><form action="/api/cart" method="POST"></form><a href="/excluded">Excluded</a></html>'
@@ -48,9 +52,9 @@ def gateway(tmp_path):
                 body = b'document.getElementById("output").textContent += "Rendered asset. ";'
             else:
                 body = json.dumps({"method": self.command, "path": self.path}).encode()
-            self.send_response(200)
+            self.send_response(404 if self.path == '/api/qa/broken' else 200)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Type", "text/html" if self.path in {"/api/page", '/api/public-page', '/api/discovery'} else 'application/javascript' if self.path.endswith('.js') else "application/json")
+            self.send_header("Content-Type", "text/html" if self.path in {"/api/page", '/api/public-page', '/api/discovery', '/api/qa'} else 'application/javascript' if self.path.endswith('.js') else "application/json")
             if self.path == '/api/products' and self.headers.get('Origin'):
                 self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
                 self.send_header('Access-Control-Allow-Credentials', 'true')
@@ -87,6 +91,97 @@ def send_claim(policy, client, origin, path="/api/products"):
     action, ticket = policy._claim(action["id"])
     result = client.get(origin+path, headers={APP_HEADER:ticket})
     return action, ticket, result
+
+
+def test_verified_gateway_recovers_from_a_stale_runtime_without_target_traffic(tmp_path):
+    store = Store(tmp_path)
+    service = ToolService(store, PolicyService(store), TrafficService(store))
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    store.set_setting('gateway_runtime', {'port': port, 'pid': -1})
+    store.set_setting('gateway', {'mode': 'built_in', 'port': port, 'verified_at': time.time(),
+                                  'verified_protocols': ['http', 'https']})
+    try:
+        assert not service.gateway_ready()
+        assert service.ensure_gateway(port)['protocols'] == ['http', 'https']
+        assert service.gateway_ready()
+        assert store.setting('gateway_runtime')['pid'] != -1
+        assert store.setting('gateway_last_probe')['scheme'] == 'https'
+        assert store.list('traffic') == []
+    finally:
+        service.close()
+
+
+def test_routine_qa_keeps_one_run_and_scoped_evidence(gateway):
+    from types import SimpleNamespace
+    from bughunter.chat import ChatService
+    from bughunter.conversation_memory import ConversationMemory
+    from bughunter.tasks import TaskService
+    from bughunter.website_audit import WebsiteAudit
+    store, policy, tools, _, origin, hits = gateway
+    project = policy.project('p')
+    policy.save_project({**project, 'read_only_paths': ['/api/qa', '/api/qa/*']})
+    app = SimpleNamespace(store=store, policy=policy, tools=tools, settings=SimpleNamespace(get=lambda: {}),
+                          conversation_memory=ConversationMemory(store))
+    app.tasks = TaskService(app)
+    app.website_audit = WebsiteAudit(app)
+    chat = ChatService(store, app.settings, tasks=app.tasks)
+    tools.gateway_verify_direct()
+    request = {'message': f'Test this website {origin}/api/qa', 'project_id': 'p',
+               'request_id': 'fixture-website-qa', 'routine_qa': True}
+    saved = chat.dispatch('chat.website_scan', request)
+    assert chat.dispatch('chat.website_scan', request)['task_id'] == saved['task_id']
+    task_id = saved['task_id']
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        task = app.tasks.dispatch('tasks.get', {'id': task_id})
+        if task['status'] not in {'starting', 'running'} and store.get('conversation_memory', 'cm_qa_' + task_id):
+            break
+        time.sleep(.02)
+    assert task['status'] == 'completed', task.get('error')
+    checks = task['result']['checks']
+    assert len([row for row in checks if row['outcome'] == 'failed']) == 2
+    assert all(row['evidence_ids'] for row in checks)
+    assert [hit[:2] for hit in hits] == [('GET', '/api/qa'), ('GET', '/api/qa/broken'), ('GET', '/api/qa/data')]
+    assert app.conversation_memory.retrieve('website QA', 'p')[0]['task_id'] == task_id
+    assert app.conversation_memory.retrieve('website QA', 'other-project') == []
+    report = app.website_audit.report(task_id)['content']
+    assert '2 failed' in report
+    assert '0 confirmed vulnerabilities' in report
+    assert 'without a model call' in report
+    assert 'Saved HTTP responses' in report
+    assert 'Content Security Policy header not observed' in report
+    assert task['result']['qa_summary']['responses'] == {'200': 2, '404': 1}
+    assert task['result']['qa_summary']['configuration_reviewed_pages'] == 2
+    assert task['result']['findings'] == []
+    summary = chat.task_result({'id': saved['id'], 'task_id': task_id})
+    assert summary['messages'][-1]['source'] == 'website_qa'
+    assert chat.task_result({'id': saved['id'], 'task_id': task_id})['messages'] == summary['messages']
+    restored = ChatService(store, app.settings, tasks=app.tasks)
+    assert restored.dispatch('chat.website_scan', request)['task_id'] == task_id
+    assert len(store.list('work_task', project_id='p')) == 1
+
+
+def test_qa_waits_for_verified_browser_dependency_only_when_enabled(tmp_path):
+    from types import SimpleNamespace
+    from bughunter.website_audit import WebsiteAudit
+
+    store = Store(tmp_path)
+    installs = []
+
+    def install(package, *, approved, join_existing):
+        installs.append((package, approved, join_existing))
+        return store.put('setup_job', {'status': 'completed', 'installed_verified': True})
+
+    service = WebsiteAudit(SimpleNamespace(store=store, tool_installer=SimpleNamespace(
+        installed=lambda _: False, install=install)))
+    with pytest.raises(ValueError, match='Settings'):
+        service._browser_dependency('test', threading.Event())
+    assert installs == []
+    store.set_setting('qa_auto_install_browser', True)
+    service._browser_dependency('test', threading.Event())
+    assert installs == [('browser-runtime', True, True)]
 
 
 def test_website_scan_sends_real_gets_and_records_routes_and_cors_receipts(gateway):

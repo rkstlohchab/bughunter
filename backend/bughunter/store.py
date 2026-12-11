@@ -69,13 +69,23 @@ class Store:
         finally:
             db.close()
 
-    def put(self, kind: str, data: dict, id: str | None = None) -> dict:
+    def put(self, kind: str, data: dict, id: str | None = None, *, create_only: bool = False) -> dict:
         entity_id = id or data.get("id") or new_id(kind)
         with self.connection(immediate=True) as db:
             project_id = entity_id if kind == "project" else data.get("project_id")
             if project_id and db.execute("SELECT 1 FROM settings WHERE key=?",("deleted_project:"+project_id,)).fetchone():
                 raise ValueError("This project was deleted; create a new project to continue.")
-            old = db.execute("SELECT created_at FROM entities WHERE id=? AND kind=?", (entity_id, kind)).fetchone()
+            old = db.execute("SELECT created_at, data FROM entities WHERE id=? AND kind=?", (entity_id, kind)).fetchone()
+            if old and create_only:
+                return json.loads(old["data"])
+            if old and kind == 'chat':
+                # A slow chat/harness turn may have read the transcript before a
+                # background report arrived. Preserve those delivered messages.
+                reports = {entry['id']: entry for entry in json.loads(old['data']).get('messages', [])
+                           if entry.get('source') in {'artex_report', 'pentest_report'} and entry.get('id')}
+                messages = [reports.get(entry.get('id'), entry) for entry in data.get('messages', [])]
+                present = {entry.get('id') for entry in messages}
+                data = {**data, 'messages': messages + [entry for key, entry in reports.items() if key not in present]}
             stamp = now()
             value = {**data, "id": entity_id, "created_at": old[0] if old else data.get("created_at", stamp), "updated_at": stamp}
             db.execute("INSERT INTO entities(id,kind,data,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE entities.kind=excluded.kind", (entity_id,kind,json.dumps(value),value["created_at"],stamp))

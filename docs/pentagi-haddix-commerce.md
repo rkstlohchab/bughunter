@@ -1,98 +1,83 @@
-# PentAGI + Haddix Methodology + Commerce Quote Coverage
+# Native assessments, PentAGI reference and commerce coverage
 
-This integration supports two engines:
+BugHunter uses the supplied PentAGI repository as a reference for assessment responsibilities and phase planning. The native flow runs inside BugHunter with the selected AI, existing tools, Library, scope, evidence store and Chat reports. It does not require an external PentAGI server or a second AI credential. The optional external connector remains available for a separately managed deployment.
 
-- **BugHunter-native investigation (primary):** uses the already-selected BugHunter model through `RunManager` and the existing approval/policy gateway. Claude Code, Codex, Gemini CLI subscriptions, local Ollama/Crucible, and cloud/API providers retain their existing credentials, pricing checks and local-only settings. No extra AI key is necessary.
-- **External PentAGI (optional):** runs as a separate, independently managed deployment. BugHunter can read its flow summaries and explicitly launch, check or stop flows for local or deployed project URLs. CLI subscriptions are not interchangeable with PentAGI's API provider credentials.
+## Run from Chat
 
-The handoff generator uses [Jason Haddix's Bug Hunter's Methodology](https://github.com/jhaddix/tbhm) topic structure to create a scoped investigation checklist. This is an authored adaptation, **not** a verbatim reproduction of Haddix's material.
+Use Hinoki or any configured reasoning model and describe the work normally:
 
-## TBHM from the Library
+```text
+Find vulnerabilities in https://your-site.example/shop
+Check this API for security weaknesses: https://your-site.example/api
+```
 
-The checklist above is linked to 33 TBHM sections built from the two "Bug Hunter's Methodology Live" decks stored in the Library (Day One Recon, Day Two Application Analysis); each section names its deck pages. At runtime the app reads those pages, and the matching talk recordings, to cite real slide and talk excerpts (`backend/bughunter/tbhm.py`). Sources are found by title, so a fresh install with the decks imported works the same; without them the sections fall back to the authored outline and say so.
+The current model chooses whether to answer, start routine website QA, start a native vulnerability assessment, or continue with the broader agent tools. You do not need to name PentAGI, ARTEX or a scanner. Generic website requests also reach the model's tool selection instead of forcing the same QA workflow for every task. Greetings and explanations can receive an ordinary answer; the explicit Guide mode stays read-only.
 
-- Website tasks in chat receive a TBHM outline plus the sections that match the request.
-- Both agents have `tbhm_methodology` (outline or one cited section) and `tbhm_progress` (per-project coverage with the deck's green/orange/red legend).
-- The investigation started by **Run with selected BugHunter AI** gets the stage-to-section links and the TBHM workflow in its plan.
-- RPC: `tbhm.outline`, `tbhm.section`, `tbhm.progress`, `tbhm.record`.
+The native assessment uses the profile's phase plan and current task access settings. Its progress card provides cancellation; the finished report appears in the originating Chat with a download button. Existing direct commands remain shortcuts: `/pentagi scan <URL>`, `/pentagi status` and `/pentagi stop`. `Show PentAGI flow history` and `/pentagi history` read saved native flows without invoking a model. `/scan <URL>` retains the explicit bounded discovery path.
 
-## Use the existing BugHunter AI
+With no project selected, BugHunter creates or reuses a project scoped to the submitted URL prefix. With a project selected, the target must fit its recorded scope and exclusions. URLs containing credentials, query parameters or fragments are rejected. Requests use the existing gateway and action workflow. Auto uses the access you selected; Full access can include command and installation tools; Plan mode does not start execution. Missing tools or grants remain explicit blockers.
 
-Open **Web testing > Tests** and select a saved, scoped project. Click **Run with selected BugHunter AI**. This starts an investigation with `RunManager.start` and a Haddix/commerce plan, using the model currently selected in BugHunter Settings. The run stays within BugHunter's existing action-approval workflow.
+Closing Chat does not cancel work. Deleting the conversation or using Stop all cancels active work; resuming global tasks does not replay assessments. Request IDs make a lost-reply retry reuse the original submission. Reports have durable delivery receipts, survive restarts, preserve concurrent replies, and can be downloaded from the saved copy without another model call.
 
-The selected provider may be Claude Code, Codex or Gemini CLI subscription, Ollama/Crucible local inference, or an already configured paid/hosted API provider. No `PENTAGI_*` environment variables are necessary for the native run. Existing local-only restrictions and paid-provider preflight checks remain in force.
+## Use the existing AI tool surface
 
-An independently deployed PentAGI service can reuse a reachable Ollama server when configured separately, but it cannot directly use BugHunter's signed-in CLI subscription sessions. API keys saved in BugHunter's keyring are not exported into PentAGI.
+Both agent runtimes expose `pentest_flow`. Hinoki can create an assessment, inspect or update its phases, use project tools and Library knowledge, and read the report. Creating a flow from an agent attaches its plan to that agent's current run, avoiding a competing child run. The agent continues with the same model and permissions.
 
-## Configure the optional external PentAGI connection
+Both runtimes also expose `model_candidates` and `consult_model`. The coordinator can discover saved connections and account model catalogs, then choose a model for bounded planning, code review or evidence analysis with a recorded reason. Consultations use that connection's credentials and spending controls, preserve local-only restrictions, and leave global model selection unchanged. Consulted models receive the supplied subtask context without target-action tools. Their suggestions still require real execution evidence. A task allows at most six consultations. Models with unknown prices cannot inherit another model's verified rates; a finite budget requires the chosen model's own rates. With provider-limit mode and no finite local cap, account-discovered model IDs can be used without invented rates.
 
-Deploy PentAGI separately using its [upstream documentation](https://github.com/vxcontrol/pentagi). Create a Bearer token under PentAGI Settings > API Tokens.
+The profile phases are recon, enumeration, analysis, vulnerability discovery, confirmation and reporting. Profiles are `web_app`, `ecommerce`, `api` and `network`; a profile is a plan, not proof that every check ran. The catalog maps PentAGI-inspired responsibilities to native capabilities. It does not launch separate upstream specialist agents or claim identical coverage. Registered adapters, installed binaries, gateway readiness and task grants determine executable checks.
 
-Start the BugHunter backend with the following environment variables:
+Shared tools include Library search/read, methodology guidance, scoped HTTP/browser tools, adapter discovery, source review where configured, evidence capture and draft findings. In the task harness, `app_features` discovers `pentest.*`, `tools.*` and `testing.*` actions; `app_action` executes their validated project-scoped interfaces. Native assessment execution does not depend on the ARTEX connection. ARTEX remains an available separate worker engine.
+
+RPCs:
+
+- `pentest.catalog`, `pentest.profiles`, `pentest.list`
+- `pentest.create`, `pentest.start`, `pentest.status`, `pentest.stop`
+- `pentest.patch_subtasks`, `pentest.submit`, `pentest.export`
+- `chat.pentest_scan`, `chat.pentest_status`, `chat.pentest_stop`
+
+Web testing > Tests also has a native assessment card. Starting from that panel creates a native run; Chat delivery applies when a run is linked to a conversation. The older Haddix/commerce plan preview and **Run with selected BugHunter AI** entry remain available.
+
+## Evidence and completion
+
+Coverage follows the actual run plan. A model finishing with unfinished phases produces an `incomplete` report. Waiting for request approval, paused work, cancellation, limits and errors retain their own states. Reports include run-attributed findings and execution evidence, excluding unrelated findings from earlier project work. Continuations produce a separate report snapshot per attempt.
+
+Findings retain their existing draft/review status. Reproduced behavior and unverified impact must be distinguished. No recorded findings does not establish that a site has no vulnerabilities.
+
+Native API calls use the selected connection's spending settings. Hinoki's daily/provider-limit mode can run without invented prices. A finite daily budget requires verified rates and uses pre-call reservations. Existing local-only restrictions and credentials remain in force.
+
+## TBHM and commerce coverage
+
+The authored checklist adapts [Jason Haddix's Bug Hunter's Methodology](https://github.com/jhaddix/tbhm). It is not a verbatim reproduction. When the two TBHM Live decks and matching talks are imported into the Library, `tbhm_methodology` retrieves cited sections. Missing material falls back to the authored outline and is identified as such. Both agents can record per-project coverage with `tbhm_progress`.
+
+The disposable loopback commerce lab compares deliberately vulnerable and fixed controls for client pricing, quantities, coupon eligibility/stacking/replay, delivery fees, add-on pricing, shipping, currency, client totals and checkout-state claims. Tests are quote-only: they do not create orders, process payments or fulfill purchases. Findings stay lab-marked drafts linked to actual action/traffic receipts.
+
+## Optional external PentAGI
+
+Deploy and configure PentAGI separately using its [upstream documentation](https://github.com/vxcontrol/pentagi). Configure the BugHunter backend with:
 
 ```sh
 export PENTAGI_API_URL="https://127.0.0.1:8443"
 export PENTAGI_API_TOKEN="your-private-api-token"
-# The exact provider name configured in PentAGI, not the BugHunter model selection.
 export PENTAGI_MODEL_PROVIDER="your-pentagi-provider"
-# Optional: provide your PentAGI server's trusted CA certificate.
+# Optional trusted CA for the service certificate:
 export PENTAGI_CA_BUNDLE="/path/to/ca.pem"
 ```
 
-The bridge uses PentAGI's `GET` and `POST /api/v1/flows/` and `GET` and `PUT /api/v1/flows/{id}` endpoints. TLS verification stays enabled. An HTTP origin is accepted only for loopback development. The token is not written to BugHunter's SQLite database or included in RPC responses.
+Use the external scan launcher or explicitly request `Scan https://your-site.example/shop with external PentAGI`. Its saved flow card provides status and stop controls. The external history panel reads that instance's flows. Ordinary `/pentagi` commands use the native engine.
 
-Open **PentAGI automatic scan launcher** under **Web testing > Start** or **Web testing > Tests**. Select a project with recorded scope and authorization, review its URLs, check the launch box, then select **Start PentAGI scan**. Deployed HTTP(S) websites and local URLs are supported. The PentAGI instance may run locally or at a configured HTTPS endpoint, and its execution environment must be able to reach the project URLs. BugHunter records the returned PentAGI flow ID for status refresh and stop. PentAGI executes requests outside BugHunter's policy gateway, so its own configuration controls the scan.
-
-Open **PentAGI flow history** under **Web testing > Start** or **Web testing > Suggested checks**, then select **Read PentAGI flows**. The list shows flow titles and statuses from the configured instance, regardless of the selected BugHunter project.
-
-In **Chat**, send **Show PentAGI flow history** or `/pentagi history`. BugHunter saves the flow titles and statuses in that conversation. For a scoped read-only website review, send **Audit my authorized website** and review the target and allowed paths before starting.
-
-### Launch directly from Chat
-
-After configuring the three `PENTAGI_*` variables above, send a website URL by itself or an explicit command in a regular chat:
-
-```text
-https://your-site.example/shop
-Scan https://your-site.example/shop with PentAGI
-/pentagi scan https://your-site.example/shop
-```
-
-This launches automatically from your message, without selecting a BugHunter model or opening a setup panel. The external PentAGI instance and its provider must already be running and configured. BugHunter does not install the instance or generate API credentials.
-
-With no project selected, BugHunter creates or reuses a project scoped to that exact URL prefix and records the direct chat request. With a project selected, the URL must fit its existing scope and exclusions; the scan receives only the submitted URL prefix. Both deployed and local HTTP(S) targets are accepted. URLs with credentials, query parameters, or fragments are rejected. For local targets, loopback addresses refer to the PentAGI execution environment; use a URL reachable from its container. No automatic URL rewriting occurs.
-
-The reply contains a persistent flow card with automatic status polling, **Refresh PentAGI status**, and **Stop PentAGI scan**. You can also send `/pentagi status` or `/pentagi stop` for the latest flow in that conversation. **Stop all** and deleting the conversation request cancellation of its active external flows. Closing a chat view leaves the external flow running; reopening the conversation restores its controls.
-
-Repeated submissions reuse an active flow for the same target, and request IDs prevent resubmitting the same request after a lost reply. If PentAGI does not return a confirmed flow ID, BugHunter records the diagnostic and blocks another automatic submission. Inspect the instance's flow history; if no flow was created, explicitly send `/pentagi retry <URL>`.
-
-## Commerce lab coverage
-
-The disposable 127.0.0.1 cart lab now tests:
-
-- Client-controlled item pricing and invalid quantities
-- Coupon eligibility, stacking, minimum spend, replay
-- Food delivery fee and menu/add-on price integrity
-- Synthetic checkout quote: shipping amount, currency, client total and payment-state claims
-
-Checkout tests remain **quote-only**. Neither variant can create an order, process a payment, or fulfill a purchase. Each test is executed against a deliberately vulnerable variant and a fixed control, then correlated with actual action/traffic receipts. Findings remain lab-marked drafts.
+External PentAGI requires its own provider configuration; saved BugHunter keys and CLI subscriptions are not exported to it. It sends target traffic from its own environment, outside BugHunter's request gateway. Local targets must be reachable from that environment. TLS verification stays enabled; HTTP service origins are accepted only for loopback development.
 
 ## Verification
 
+From the repository root:
+
 ```sh
 cd backend
-uv run pytest -q tests/test_pentagi_chat.py tests/test_pentagi_bridge.py tests/test_checkout_lab.py tests/test_commerce_audit.py
+.venv/bin/python -m pytest tests/test_chat_automation.py tests/test_pentest_engine.py tests/test_native_pentest_integration.py tests/test_pentagi_chat.py tests/test_pentagi_bridge.py -q
 cd ..
-npx tsc --noEmit
+npm run test:ui -- tests/ui/pentagi-chat.spec.ts tests/ui/chat-controls.spec.ts
+npm run build
 ```
 
-The bridge unit tests use mocked responses. Chat integration tests use a temporary HTTP contract server on loopback to verify project creation, local and deployed target handling, the actual launch/status/stop HTTP requests, duplicate handling and cancellation. Deployed target URLs are fixture data; no requests are sent to those websites. They do not run a real PentAGI scan. A real launch check requires a running PentAGI instance, a configured provider and token, and a reachable target.
-
-## Native autonomous pentest engine (no external PentAGI required)
-
-BugHunter now reproduces PentAGI's model on its own stack, so the AI runs PentAGI's techniques without deploying or depending on an external PentAGI server (`backend/bughunter/pentest/`).
-
-- **Faithful catalog** (`catalog.py`): every PentAGI agent role (orchestrator, pentester, coder, installer, searcher, memorist, adviser, enricher, reporter, generator, refiner, reflector, assistant) and every agent function (`terminal`, `file`, `browser`, `web_search`, `search_in_memory`/`store_in_memory`, `search_guide`/`search_answer`/`search_code`, the specialist delegation tools, and the flow-control functions `get_flow_status`/`stop_flow`/`submit_flow_input`/`patch_flow_subtasks`/`wait_flow_completion`) is mapped to the BugHunter tool that performs the same job. Security binaries (nmap, nuclei, ffuf, httpx, sqlmap, hydra, …) run through BugHunter's own adapters; ones not installed are marked `needs_tool`.
-- **Faithful state model** (`flows.py`): Flow → Task → SubTask → Action with PentAGI's exact statuses, derived from a real investigation run, its plan and its events.
-- **Engine** (`engine.py`): a flow is one autonomous investigation run driven by a PentAGI-style orchestrator prompt built from a profile's phases (recon → enumeration → analysis → vulnerability discovery → confirmation → reporting). Profiles: `web_app`, `ecommerce`, `api`, `network`. Everything runs through the scoped policy gateway, approvals, adapters, TBHM, route review and site monitoring.
-- **RPC**: `pentest.catalog|profiles|list|create|start|status|stop|patch_subtasks|submit`. **Agent tool**: `pentest_flow` (both the chat agent and the investigation agent). **UI**: the cart-lab PentAGI panel's "Autonomous pentest (native PentAGI engine)" section starts a flow and shows its Flow→Task→SubTask→Action state live.
-- The optional external PentAGI connector also launches flows for local or deployed project targets, but it is not required for native testing.
+The native integration test starts with a plain-language request. The loopback Hinoki-compatible coordinator discovers a review model, consults it, and selects a native assessment. The real agent loop and gateway compare an arbitrary-origin CORS response with a control, save an evidence-linked draft finding and deliver a downloadable report with the model consultation receipt. This verifies execution and integration with deterministic inference; it does not test a live Hinoki account's reasoning or general website vulnerability coverage. External connector tests use a loopback HTTP contract fixture rather than a live upstream scan.

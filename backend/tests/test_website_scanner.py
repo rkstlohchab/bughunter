@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from bughunter.adapters import ToolService
 from bughunter.policy import PolicyService
 from bughunter.reports import ReportService
 from bughunter.store import Store
@@ -20,7 +21,7 @@ def surface(tmp_path):
     policy = PolicyService(store)
     project = policy.save_project({'id': 'surface', 'name': 'Website fixture', 'scope': ['https://site.example.test/'],
         'authorization': 'Local transport fixture', 'read_only_paths': ['/*'], 'exclusions': ['https://site.example.test/excluded']})
-    store.set_setting('gateway', {'verified_at': time.time()})
+    store.set_setting('gateway', {'verified_at': time.time(), 'verified_protocols': ['http','https']})
     docs = {
         '/': ('text/html', '<script src="/app.js"></script><a href="/docs">Docs</a><a href="https://other.example.test/">Offsite</a><a href="/search?token=DO_NOT_STORE">Search</a><form action="/checkout" method="POST"><input name="quantity" value="DO_NOT_STORE"></form>'),
         '/app.js': ('application/javascript', "fetch('/api/products'); fetch('/api/cors'); axios.post('/api/orders'); fetch('/api/ambiguous', {headers:{x:'y'}, method:'POST'});"),
@@ -49,7 +50,7 @@ def surface(tmp_path):
         return policy.finish(action_id, {'status': 200 if parsed.path in docs else 404, 'headers': headers, 'body': body}, transmitted=False)
 
     policy.execute = execute
-    app = SimpleNamespace(store=store, policy=policy, reports=ReportService(store), tasks=SimpleNamespace(describe=lambda row: row))
+    app = SimpleNamespace(store=store, policy=policy, tools=ToolService(store,policy,None), reports=ReportService(store), tasks=SimpleNamespace(describe=lambda row: row))
     app.audit, app.sent, app.project = WebsiteAudit(app), sent, project
     return app
 

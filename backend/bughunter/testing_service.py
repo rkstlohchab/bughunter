@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 from .artex_bridge import identifier, rows
-from .security import redact
+from .security import redact, redact_text
+from .store import now
+from .website_qa import CHECKS, runtime_snapshot
 
 
 class AssessmentService:
@@ -20,8 +22,21 @@ class AssessmentService:
 
     def capabilities(self):
         status = self.app.artex.status()
-        return {'guide': 'testing.guide', 'native': {'available': True, 'features': ['route discovery', 'response checks', 'CORS', 'captured evidence']},
+        return {'schema_version': 1, 'guide': 'testing.guide',
+                'native_assessment': {'available': True, 'execution': 'current BugHunter AI and tools',
+                    'model_tool': 'pentest_flow', 'start_method': 'pentest.create', 'report_method': 'pentest.export',
+                    'automatic_chat_report': True, 'external_service_required': False,
+                    'readiness_checked': False},
+                'routine_qa': {'checks': CHECKS, 'evidence': 'gateway receipts', 'execution': 'native website QA',
+                               'browser_dependency': 'browser-runtime',
+                               'automatic_browser_setup': self.store.setting('qa_auto_install_browser', False),
+                               'runtime': runtime_snapshot(self.store.root)},
+                'native': {'available': True, 'features': ['route discovery', 'response checks', 'CORS', 'captured evidence']},
                 'advanced': {'available': status['configured'], 'execution': 'independent Go service',
+                    'configured': status['configured'], 'reachability_checked': False, 'readiness_method': 'artex.probe',
+                    'worker_inference': status['worker_inference'],
+                    'report_delivery': {'automatic': True, 'destination': 'originating_chat',
+                                        'terminal_states': ['done', 'failed'], 'local_download': True},
                     'features': ['planner and workers', 'scanner and custom tools', 'MCP', 'skills', 'asset graph',
                                  'exploration graph', 'traffic evidence', 'findings', 'retests', 'coverage', 'reports'],
                     'tool_access': 'Discover exact schemas with testing.tools; request tools through testing.delegate. Inspect activity for execution receipts.'}}
@@ -49,10 +64,10 @@ class AssessmentService:
         return redact({'items': matches[offset:offset + limit], 'total': len(matches),
                        'next_offset': offset + limit if offset + limit < len(matches) else None})
 
-    def extend(self, project_id, task_id, goal, request_id):
+    def extend(self, project_id, task_id, goal, request_id, target_url=None):
         """Attach advanced execution once; local results survive a service outage."""
         receipt_id = 'testing_request_' + str(request_id)
-        fingerprint = hashlib.sha256(json.dumps([project_id, task_id, goal]).encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps([project_id, task_id, goal, target_url]).encode()).hexdigest()
         with self._lock:
             existing = self.store.get('testing_request', receipt_id)
             if existing:
@@ -64,7 +79,7 @@ class AssessmentService:
             if self.app.artex.status()['configured']:
                 try:
                     link = self.app.artex.launch(project_id, goal=goal,
-                        request_id='combined_' + hashlib.sha256(request_id.encode()).hexdigest()[:40])
+                        request_id='combined_' + hashlib.sha256(request_id.encode()).hexdigest()[:40], target_url=target_url)
                     receipt['advanced'] = link
                 except ValueError as exc:
                     receipt['advanced_error'] = str(exc)
@@ -86,11 +101,13 @@ class AssessmentService:
             if not isinstance(goal, str) or not goal.strip() or len(goal) > 12000:
                 raise ValueError('Describe the website assessment goal.')
             from .policy import validate_scope
+            if not url and len(project['scope']) != 1:
+                raise ValueError('Include one website URL when the project has multiple scope URLs.')
             target = url or project['scope'][0]
             validate_scope(project, target, resolve=False)
             native = self.app.website_audit.start(project_id=project_id, approved=True,
                 seed_url=target, discover_endpoints=True, check_cors=True, max_pages=60, max_requests=120, max_depth=4)
-            result = self.extend(project_id, native['id'], goal, request_id)
+            result = self.extend(project_id, native['id'], goal, request_id, target_url=target)
             self.store.put('testing_start', {'id': 'testing_start_' + request_id, 'project_id': project_id,
                                             'request': request, 'result': result})
             return result
@@ -120,8 +137,21 @@ class AssessmentService:
         if not receipt or receipt['project_id'] != project_id:
             raise ValueError('Unknown assessment for this project.')
         native = self.app.tasks.dispatch('tasks.get', {'id': receipt['native_task_id']})
-        advanced = self.app.artex.task(receipt['advanced']['id'], project_id) if receipt.get('advanced') else None
-        return {'native': native, 'advanced': advanced, 'advanced_error': receipt.get('advanced_error', '')}
+        advanced = None
+        error = receipt.get('advanced_error', '')
+        stale = False
+        if receipt.get('advanced'):
+            link_id = receipt['advanced']['id']
+            try:
+                advanced = self.app.artex.task(link_id, project_id)
+            except ValueError as exc:
+                cached = self.store.get('artex_task', link_id)
+                if cached and cached.get('project_id') == project_id:
+                    advanced = {'link': cached, 'task': None}
+                stale = True
+                error = redact_text(str(exc))
+        return {'native': native, 'advanced': advanced, 'advanced_error': error,
+                'advanced_stale': stale, 'checked_at': now()}
 
     def dispatch(self, method, params):
         commands = {'testing.capabilities': self.capabilities, 'testing.tools': self.tools,
@@ -130,7 +160,10 @@ class AssessmentService:
         aliases = {'testing.tasks': 'artex.tasks', 'testing.task': 'artex.task',
                    'testing.control': 'artex.control', 'testing.resource': 'artex.resource',
                    'testing.finding': 'artex.finding', 'testing.import_finding': 'artex.import_finding',
-                   'testing.export': 'artex.export'}
+                   'testing.export': 'artex.export', 'testing.profiles': 'artex.profiles',
+                   'testing.attach': 'artex.attach', 'testing.pending': 'artex.pending',
+                   'testing.decide': 'artex.decide', 'testing.traffic': 'artex.traffic',
+                   'testing.exchange': 'artex.exchange', 'testing.api': 'artex.api'}
         if method in aliases:
             return self.app.artex.dispatch(aliases[method], params)
         if method not in commands:

@@ -1,11 +1,12 @@
 """Verify the adapter against a real local ARTEX binary and disposable PostgreSQL.
 
-No inference credentials or target tools are configured. Everything created by
-this check is isolated in a temporary directory and stopped before exit.
+The optional inference fixture uses a deterministic loopback model and GET
+target. Everything is isolated in a temporary directory and stopped before exit.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import secrets
@@ -15,8 +16,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
@@ -31,18 +34,25 @@ def free_port():
 def main():
     import httpx
     from bughunter.artex_bridge import ArtexBridge
+    from bughunter.artex_reports import ArtexReportDelivery
     from bughunter.store import Store
     from bughunter.testing_service import AssessmentService
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True, type=Path)
+    parser.add_argument('--inference-fixture', action='store_true',
+                        help='Also exercise managed Hinoki binding and the real planner/worker loop with a loopback protocol fixture.')
     args = parser.parse_args()
     binary = args.binary.resolve()
-    for command in ('initdb', 'pg_ctl', 'createdb'):
+    for command in ('initdb', 'pg_ctl', 'createdb', *(['curl'] if args.inference_fixture else [])):
         if not shutil.which(command):
-            raise SystemExit('Install PostgreSQL CLI tools before this optional live check: missing ' + command)
-    with tempfile.TemporaryDirectory(prefix='bughunter-artex-smoke-') as directory:
+            raise SystemExit('Install the required CLI tools before this optional live check: missing ' + command)
+    with tempfile.TemporaryDirectory(prefix='bughunter-artex-smoke-') as directory, ExitStack() as stack:
         root = Path(directory)
+        fixture = None
+        if args.inference_fixture:
+            from artex_inference_fixture import KEY, MODEL, inference_fixture
+            fixture = stack.enter_context(inference_fixture())
         pgdata = root / 'pg'
         pg_port, api_port = free_port(), free_port()
         service = None
@@ -59,7 +69,8 @@ def main():
                            if not key.startswith('ARTEX_') and key not in {'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'}}
             environment.update(ARTEX_PG_DSN=f'postgres://artex@127.0.0.1:{pg_port}/artex?sslmode=disable',
                 ARTEX_CONFIG=str(root / 'config.json'), ARTEX_JWT_KEY_DIR=str(root / 'keys'),
-                ARTEX_SKILL_DIR=str(root / 'skills'), ARTEX_UPDATE_CHECK='0', GOMAXPROCS='2')
+                ARTEX_SKILL_DIR=str(root / 'skills'), ARTEX_UPDATE_CHECK='0', GOMAXPROCS='2',
+                ARTEX_TASK_BUDGET_TURNS='20', ARTEX_INTENT_BUDGET_TURNS='8')
             (root / 'skills').mkdir()
             log = root / 'artex.log'
             with log.open('w') as output:
@@ -105,7 +116,53 @@ def main():
                     bridge.control(link['id'], 'pause')
                     assert bridge.task(link['id'])['task']['status'] == 'paused'
                     print('PASS: real ARTEX setup/auth, readiness, profiles, live tool catalog, task creation/status, activity, findings, both graphs, coverage, approvals, report and pause.')
-                    print('No inference provider or target tools were configured. Scanner/model execution was not tested.')
+                    if fixture:
+                        store.put('project', {'id': 'inference', 'name': 'Loopback worker check',
+                            'authorization': 'Disposable loopback integration fixture',
+                            'scope': [fixture.target], 'exclusions': [], 'allow_private': True})
+                        store.set_setting('settings', {'provider': 'hinoki', 'model': MODEL,
+                            'api_base_url': fixture.origin + '/v1', 'local_only': False})
+                        with patch('bughunter.artex_bridge.keyring.get_password', return_value=KEY):
+                            bound = bridge.launch('inference', 'Read the one public fixture URL once, calculate its SHA256 digest locally and record the observed tool output; do not visit other targets.',
+                                'live_hinoki_fixture_001', timeout_seconds=60)
+                            again = bridge.launch('inference', 'Read the one public fixture URL once, calculate its SHA256 digest locally and record the observed tool output; do not visit other targets.',
+                                'live_hinoki_fixture_001', timeout_seconds=60)
+                            reused = bridge._hinoki_profile(store.setting('settings'), bridge.config())
+                        assert again['id'] == bound['id'] and bound['inference']['model'] == MODEL
+                        assert reused == bound['inference']
+                        remote = bridge.task(bound['id'])['task']
+                        assert [str(value) for value in remote['llm_profile_ids']] == [bound['inference']['profile_id']]
+                        chat = store.put('chat', {'project_id': 'inference', 'messages': [
+                            {'role': 'assistant', 'content': 'Fixture assessment started.', 'artex_task': bound}]})
+                        delivery = ArtexReportDelivery(SimpleNamespace(store=store, artex=bridge))
+                        stack.callback(delivery.close)
+                        delivery.start()
+                        deadline = time.monotonic() + 40
+                        while time.monotonic() < deadline:
+                            graph = bridge.resource(bound['id'], 'graph')
+                            facts = [node for node in graph.get('nodes', []) if node.get('type') == 'fact']
+                            messages = store.get('chat', chat['id'])['messages']
+                            reports = [message for message in messages if message.get('source') == 'artex_report']
+                            if fixture.target_reads and fixture.digest in json.dumps(facts) and reports:
+                                break
+                            if fixture.errors:
+                                raise RuntimeError('Inference fixture failed: ' + '; '.join(fixture.errors))
+                            time.sleep(.2)
+                        else:
+                            raise RuntimeError('No completed worker result and delivered report within 40 seconds; fixture steps: ' +
+                                               json.dumps(fixture.requests))
+                        assert {'goals', 'planner', 'worker'} <= {item['role'] for item in fixture.requests}
+                        assert any(item['tool'] == 'Bash' for item in fixture.requests)
+                        assert len(reports) == 1 and reports[0]['artex_report']['status'] == 'done'
+                        saved_report = delivery.export(chat['id'], reports[0]['artex_report']['delivery_id'])
+                        assert saved_report['content'] and saved_report == bridge.export(bound['id'])
+                        delivery.tick(force=True)
+                        assert len([message for message in store.get('chat', chat['id'])['messages'] if message.get('source') == 'artex_report']) == 1
+                        delivery.close()
+                        print('PASS: managed Hinoki profile, task binding/idempotency, real goal decomposition, planner dispatch, worker GET and calculated digest, proven goal completion, automatic report delivery to Chat and cached report download.')
+                        print('Inference was a deterministic loopback fixture. Live Hinoki account access and offensive scanner behavior were not tested.')
+                    else:
+                        print('No inference provider or target tools were configured. Scanner/model execution was not tested.')
         finally:
             if service is not None and service.poll() is None:
                 service.terminate()

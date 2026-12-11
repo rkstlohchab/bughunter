@@ -14,6 +14,7 @@ type FlowTask = { id: string; title: string; status: string; subtasks: { id: str
 type FlowStatus = { flow: { id: string; status: string; goal: string }; profile: { label: string }; status: string; tasks: FlowTask[]; progress: { subtasks_completed: number; subtasks_total: number; current_task: string | null }; actions: { name: string; status: string }[]; run: { status: string; summary: string } | null; findings: { id: string; title: string; severity: string }[] };
 const FLOW_TONE: Record<string, string> = { active: 'rt-busy', completed: 'rt-ok', failed: 'rt-bad' };
 const TASK_TONE: Record<string, string> = { running: 'rt-busy', done: 'rt-ok', failed: 'rt-bad', pending: 'rt-idle' };
+const LIVE_FLOW = ['active', 'waiting', 'paused'];
 type TbhmSection = { id: string; title: string; traffic: string; status?: string };
 type TbhmOutline = { phases: { phase: string; title: string; sections: TbhmSection[] }[]; sources: Record<string, { title: string; passages: number }> };
 const TBHM_STATUS: Record<string, string> = { todo: 'to do', in_progress: 'in progress', no_findings: 'no findings', findings: 'findings', not_applicable: 'not applicable' };
@@ -65,9 +66,14 @@ export default function PentagiBridgePanel() {
   useEffect(() => {
     if (!flowId) return; let live = true; let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      try { const v = await rpc<FlowStatus>('pentest.status', { flow_id: flowId }); if (live) setFlow(v); }
+      try {
+        const v = await rpc<FlowStatus>('pentest.status', { flow_id: flowId });
+        if (!live) return;
+        setFlow(v);
+        if (!LIVE_FLOW.includes(v.status)) return;
+      }
       catch (err) { if (live) setError(String(err)); }
-      if (live && (!flow || flow.status === 'active')) timer = setTimeout(() => void poll(), 1500);
+      if (live) timer = setTimeout(() => void poll(), 1500);
     };
     void poll(); return () => { live = false; clearTimeout(timer); };
   }, [flowId]);
@@ -108,18 +114,18 @@ export default function PentagiBridgePanel() {
   return <section className="surface cart-audit" aria-label="PentAGI methodology bridge">
     <div className="section-title">
       <div>
-        <h2><ShieldCheck size={18} /> Autonomous pentest (native PentAGI engine)</h2>
-        <p>Runs entirely on BugHunter's own scoped tools — no external PentAGI server. Flow → Task → SubTask → Action.</p>
+        <h2><ShieldCheck size={18} /> Native website assessment</h2>
+        <p>Uses the selected BugHunter AI, shared Library and enabled tools. PentAGI-inspired phases run inside BugHunter.</p>
       </div>
     </div>
-    {coverage && <p className="muted">Native coverage: {coverage.summary.functions_native}/{coverage.summary.functions_total} PentAGI functions and {coverage.summary.roles_native}/{coverage.summary.roles_total} agent roles run on BugHunter tools. Security binaries available now: {coverage.summary.tools_available}/{coverage.summary.tools_total}.</p>}
+    {coverage && <p className="muted">Detected scanner integrations: {coverage.summary.tools_available}/{coverage.summary.tools_total}. Individual checks depend on installed tools and your task access settings.</p>}
     <div className="cart-audit-actions">
       <label htmlFor="pentest-profile">Engagement</label>
       <select id="pentest-profile" value={profile} onChange={e => setProfile(e.target.value)}>
         {profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
       </select>
-      <Button icon={ShieldCheck} disabled={!selectedProject || busy || (flow?.status === 'active')} onClick={() => void startPentest()}>Start autonomous pentest</Button>
-      {flow?.status === 'active' && <Button icon={Square} disabled={busy} onClick={() => void stopPentest()}>Stop flow</Button>}
+      <Button icon={ShieldCheck} disabled={!selectedProject || busy || (flow && LIVE_FLOW.includes(flow.status)) || !model?.ready} onClick={() => void startPentest()}>Start autonomous pentest</Button>
+      {flow && LIVE_FLOW.includes(flow.status) && <Button icon={Square} disabled={busy} onClick={() => void stopPentest()}>Stop flow</Button>}
     </div>
     {flow && <div className="rt-card" aria-label="Pentest flow">
       <div className="rt-head"><span className={`rt-pill ${FLOW_TONE[flow.status] || 'rt-idle'}`}>{flow.profile.label} · {flow.status}</span>

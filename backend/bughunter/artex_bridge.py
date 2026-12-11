@@ -18,13 +18,15 @@ from urllib.parse import urlsplit
 import httpx
 import keyring
 
+from .hinoki import BASE_URL as HINOKI_BASE_URL
 from .policy import canonical_url, validate_scope
 from .security import redact, redact_text
 from .store import new_id, now
 
-UPSTREAM_COMMIT = "2411943de6fece8d606960c516906a428b0f1010"
+UPSTREAM_COMMIT = "3cb06383fd99ffe7686abe1d375de11da7cfad54"
 ACTIVE = {"created", "running", "queued"}
 MAX_RESPONSE = 12 * 1024 * 1024
+API_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
 def _endpoint(raw: str) -> str:
@@ -85,9 +87,14 @@ class ArtexBridge:
 
     def status(self) -> dict:
         config = self.config()
+        settings = self.store.setting('settings', {})
+        inference = ({'provider': 'hinoki', 'model': settings.get('model', ''), 'source': 'selected_ai'}
+                     if settings.get('provider') == 'hinoki' else
+                     {'provider': 'artex', 'source': 'engine_profiles'})
         return {**config, "configured": bool(self._token(config["origin"])),
                 "upstream_commit": UPSTREAM_COMMIT, "execution_engine": "artex",
-                "detail": "ARTEX uses its own model profiles and execution controls."}
+                "worker_inference": inference,
+                "detail": "New tasks bind the selected Hinoki connection unless explicit ARTEX profiles are selected; otherwise ARTEX uses its configured profiles."}
 
     def _request(self, method: str, path: str, *, params=None, data=None,
                  config=None, token=None, public=False, markdown=False):
@@ -169,6 +176,63 @@ class ArtexBridge:
                  "model": item.get("model"), "active": bool(item.get("is_default"))}
                 for item in rows(self._request("GET", "/api/llm/profiles"), "profiles")]
 
+    def _hinoki_profile(self, settings: dict, config: dict) -> dict:
+        """Bind a versioned, task-only profile; credentials never enter local records."""
+        if settings.get('local_only'):
+            raise ValueError('Local-only inference blocks Hinoki assessment workers.')
+        model = settings.get('model')
+        if not isinstance(model, str) or not model.strip() or any(ord(char) < 32 for char in model):
+            raise ValueError('Select an exact Hinoki model ID in AI connections before scanning.')
+        model = model.strip()
+        base = str(settings.get('api_base_url') or HINOKI_BASE_URL).strip().rstrip('/')
+        try:
+            url = urlsplit(base)
+            if (not url.hostname or url.username or url.password or url.query or url.fragment
+                    or (url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in {'localhost', '127.0.0.1', '::1'}))):
+                raise ValueError()
+            _ = url.port
+        except ValueError as exc:
+            raise ValueError('Hinoki requires an HTTPS API base URL without credentials or query parameters; HTTP is allowed on loopback.') from exc
+        try:
+            key = (keyring.get_password('BugHunterClaudex', 'hinoki') or '').strip()
+        except Exception as exc:
+            raise ValueError('Could not read the Hinoki key from the OS credential store.') from exc
+        if not key or len(key) > 16384 or any(char.isspace() for char in key):
+            raise ValueError('Save a valid Hinoki API key in AI connections before scanning.')
+        # Include the credential in the digest so rotation cannot edit a running task's profile.
+        digest = hashlib.sha256(json.dumps([str(self.store.root), base, model, key]).encode()).hexdigest()[:24]
+        name = 'BugHunter Hinoki ' + digest
+        expected = {'name': name, 'format': 'openai', 'base_url': base, 'model': model,
+                    'pool_exclude': True, 'streaming': False}
+        # Read-back metadata is part of the pinned DTO. Never reuse a profile
+        # repurposed as a global default or redirected through a different proxy.
+        metadata = {**expected, 'is_default': False, 'proxy_set': False,
+                    'api_key_hint': '…' + key[-4:] if len(key) >= 4 else ''}
+        matches = [item for item in rows(self._request('GET', '/api/llm/profiles', config=config), 'profiles')
+                   if item.get('name') == name]
+        if len(matches) > 1 or (matches and any(matches[0].get(k, '' if k == 'api_key_hint' else None) != v
+                                              for k, v in metadata.items())):
+            raise ValueError('The managed Hinoki profile was changed or duplicated in ARTEX. Review its model profiles before scanning.')
+        if matches:
+            profile_id = identifier(matches[0].get('id'))
+        else:
+            saved = self._request('POST', '/api/llm/profiles', config=config,
+                                  data={**expected, 'api_key': key, 'is_default': False})
+            profile_id = identifier(saved.get('id') if isinstance(saved, dict) else None)
+        # ARTEX resolves agent-specific models before task profiles. Check the
+        # actual precedence rather than reporting a task binding as worker use.
+        agents = {item.get('key'): item for item in
+                  rows(self._request('GET', '/api/agents', config=config), 'agents')}
+        roles = ('goals', 'planner', 'worker', 'mainagent')
+        if any(role not in agents or 'llm_profile_id' not in agents[role] for role in roles):
+            raise ValueError('ARTEX did not return the expected agent model bindings; check the pinned service version.')
+        overrides = [role for role in roles if agents[role]['llm_profile_id'] is not None
+                     and identifier(agents[role]['llm_profile_id']) != profile_id]
+        if overrides:
+            raise ValueError('ARTEX agent model overrides would bypass Hinoki for: ' + ', '.join(overrides) +
+                             '. Set those agents to follow task profiles in ARTEX settings, or select explicit ARTEX profiles.')
+        return {'provider': 'hinoki', 'model': model, 'profile_id': profile_id}
+
     def tasks(self, project_id=None) -> list[dict]:
         origin = self.config()["origin"]
         links = {item["task_id"]: item for item in self.store.list("artex_task") if item["origin"] == origin}
@@ -232,6 +296,13 @@ class ArtexBridge:
                 if prior.get("link_id"):
                     return self._link(prior["link_id"], project_id)
                 raise ValueError("ARTEX submission is unconfirmed. Inspect task history and link the task before submitting again.")
+            inference = None
+            settings = self.store.setting('settings', {})
+            if not ids and settings.get('provider') == 'hinoki':
+                inference = self._hinoki_profile(settings, config)
+                ids = [int(inference['profile_id'])]
+            if self.store.setting('emergency_stop', False) or self.store.setting('stop_generation', 0) != generation:
+                raise ValueError('Tasks were stopped while preparing ARTEX. No assessment was submitted.')
             exclusions = project.get("exclusions") or []
             description = ("BugHunter project: " + project.get("name", project_id) +
                            "\nExact URL scope:\n" + "\n".join(targets) +
@@ -255,7 +326,8 @@ class ArtexBridge:
                 raise ValueError("ARTEX submission is unconfirmed. Inspect ARTEX task history before retrying.") from None
             link = self.store.put("artex_task", {"id": new_id("artex_task"), "project_id": project_id,
                                   "origin": config["origin"], "task_id": task_id, "targets": targets,
-                                  "goal": goal.strip(), "status": task.get("status", "created"), "managed": True})
+                                  "goal": goal.strip(), "status": task.get("status", "created"), "managed": True,
+                                  "profile_ids": ids, "inference": inference})
             self.store.put("artex_request", {**receipt, "status": "accepted", "link_id": link["id"]}, id=receipt_id)
             self.store.event("artex.task_launched", {"project_id": project_id, "task_id": task_id})
             if self.store.setting("emergency_stop", False) or self.store.setting("stop_generation", 0) != generation:
@@ -414,6 +486,35 @@ class ArtexBridge:
         content = self._request("GET", "/api/report", params={"task": link["task_id"]}, markdown=True)
         return {"filename": "artex-task-" + link["task_id"] + ".md", "content": content}
 
+    def api(self, method: str, path: str, params=None, body=None):
+        """Direct passthrough to the full ARTEX REST API so the agent can drive every
+        part of the engine (agents, profiles, skills, tools, MCP, settings, templates,
+        archives, intercept, traffic hooks, retests, companies, triggers, notify, reads).
+        Two carve-outs are kept: aiming the engine at a target stays on the scoped launcher
+        so it inherits project scope and exclusions, and ARTEX credential routes are not
+        driven by the model. The request still flows through _request (auth, TLS, 12 MiB
+        cap, redaction)."""
+        if not isinstance(method, str) or method.upper() not in API_METHODS:
+            raise ValueError("ARTEX method must be GET, POST, PUT, PATCH or DELETE.")
+        method = method.upper()
+        if not isinstance(path, str) or not path.startswith("/api/") or len(path) > 1024:
+            raise ValueError("ARTEX path must be an /api/... route of the connected engine.")
+        if (any(ch.isspace() for ch in path) or ".." in path or "://" in path
+                or "?" in path or "#" in path or any(ord(ch) < 32 for ch in path)):
+            raise ValueError("ARTEX path must be a clean /api/ route without a query string, fragment or traversal.")
+        if params is not None and not isinstance(params, dict):
+            raise ValueError("ARTEX params must be an object of query values.")
+        if body is not None and not isinstance(body, dict):
+            raise ValueError("ARTEX body must be a JSON object.")
+        if method == "POST" and path.rstrip("/") == "/api/tasks":
+            raise ValueError("Create ARTEX tasks through the scoped scan so they inherit this project's scope and exclusions.")
+        if path.startswith("/api/auth/") and method != "GET":
+            raise ValueError("ARTEX credentials are managed in the connection panel, not through the engine API tool.")
+        if method != "GET":
+            self.store.require_desktop_owner()
+        result = self._request(method, path, params=params, data=body)
+        return redact(result) if isinstance(result, (dict, list)) else result
+
     def pause_all(self, project_id=None) -> list[dict]:
         errors = []
         for link in self.store.list("artex_task"):
@@ -435,7 +536,8 @@ class ArtexBridge:
                     "artex.control": self.control, "artex.resource": self.resource,
                     "artex.pending": self.pending, "artex.decide": self.decide,
                     "artex.finding": self.finding, "artex.import_finding": self.import_finding,
-                    "artex.export": self.export, "artex.traffic": self.traffic, "artex.exchange": self.exchange}
+                    "artex.export": self.export, "artex.traffic": self.traffic, "artex.exchange": self.exchange,
+                    "artex.api": self.api}
         if method not in commands:
             raise ValueError("Unknown ARTEX operation.")
         return commands[method](**p)

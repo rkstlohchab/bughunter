@@ -15,11 +15,15 @@ const clock = (value: unknown) => {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
 
-export function downloadRecord(filename: string, data: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+function downloadFile(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement('a');
   link.href = url; link.download = filename; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadRecord(filename: string, data: unknown) {
+  downloadFile(filename, JSON.stringify(data, null, 2), 'application/json');
 }
 
 /** A recorded task is the source of truth, including linked agent/run state. */
@@ -73,6 +77,11 @@ export default function TaskActivity({ taskId, onOpenTasks }: { taskId: string; 
     if (!task) return;
     setBusy('export');
     try {
+      if (task.result?.routine_qa) {
+        const report = await rpc<{ filename: string; content: string }>('website.audit.report', { id: taskId });
+        downloadFile(report.filename, report.content, 'text/markdown;charset=utf-8');
+        return;
+      }
       let events = task.events || [];
       if (task.events_truncated) {
         events = [];
@@ -106,7 +115,7 @@ export default function TaskActivity({ taskId, onOpenTasks }: { taskId: string; 
     {task?.workers && <div className="chat-task-workers">{Object.entries(task.workers).map(([name, worker]) => <span key={name}>{name}: <strong>{String((worker as Row).status || 'unknown').replaceAll('_', ' ')}</strong></span>)}</div>}
     {task?.approvals?.length > 0 && <p className="chat-task-latest">{task?.approvals.length} request(s) need your review.</p>}
     {summary && !task?.result?.outcome && <div className="chat-task-summary"><strong>Recorded outcome</strong><p>{typeof summary === 'string' ? summary : JSON.stringify(summary, null, 2)}</p></div>}
-    {task?.result?.discovery_enabled && <WebsiteScanResults result={task.result}/>}
+    {(task?.result?.discovery_enabled || task?.result?.routine_qa) && <WebsiteScanResults result={task.result} status={task.status}/>}
     <div className="chat-task-actions">
       <Button onClick={onOpenTasks}>{task?.approvals?.length ? 'Review requests' : 'All saved tasks'}</Button>
       {task && <Button icon={Download} disabled={!!busy} onClick={() => void exportTask()}>{busy === 'export' ? 'Saving…' : 'Save report'}</Button>}
@@ -116,6 +125,6 @@ export default function TaskActivity({ taskId, onOpenTasks }: { taskId: string; 
       <ol>{events.map((event, index) => <li key={event.id || index}><div><strong>{event.agent || String(event.kind || event.type || 'Update').replaceAll('_', ' ')}</strong><time>{clock(event.time || event.created_at)}</time></div><pre>{String(event.text || event.content || '')}</pre></li>)}</ol>
       {task?.events_truncated && <><p className="muted">Showing recent activity. Earlier work is saved.</p>{archive.length > 0 && <ol aria-label="Earlier saved activity">{archive.map((event, index) => <li key={event.id || index}><strong>{event.agent || event.kind || 'Update'}</strong><pre>{String(event.text || event.content || '')}</pre></li>)}</ol>}{nextOffset !== null && <Button disabled={!!busy} onClick={() => void olderEvents()}>Load saved activity</Button>}</>}
     </details>}
-    {task?.result && <details className="chat-task-details"><summary>Evidence and results</summary><pre>{JSON.stringify(task.result, null, 2)}</pre></details>}
+    {task?.result && !task.result.routine_qa && <details className="chat-task-details"><summary>Evidence and results</summary><pre>{JSON.stringify(task.result, null, 2)}</pre></details>}
   </section>;
 }

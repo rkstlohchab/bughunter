@@ -22,28 +22,31 @@ test('every connection offers a model select and ChatGPT uses subscription setup
   const {saved} = await connectionFixture(page);
   await page.goto('/');
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Settings',exact:true}).click();
-  const group = page.getByRole('group',{name:'Provider',exact:true});
-  const cases = [
-    ['Subscription', ['ChatGPT subscription','Claude subscription']],
-    ['Paid APIs', ['OpenAI API','Anthropic API','DeepSeek']],
-    ['My own models', ['Ollama on this Mac','Kaggle / custom AI','Ollama on another computer','CrucibleLLM']],
-  ] as const;
-  for (const [category,names] of cases) {
-    await page.getByRole('button',{name:category,exact:true}).click();
-    for (const name of names) {
-      await group.getByRole('button',{name,exact:false}).click();
+  const provider = page.getByRole('combobox',{name:'Provider',exact:true});
+  const categories = page.getByRole('group',{name:'AI connection type'});
+  for (const [label, ids] of [
+    ['Subscription', ['codex','claude_code','gemini_cli']],
+    ['Paid APIs', ['hinoki','openai','anthropic','gemini','deepseek']],
+    ['Custom LLMs', ['ollama','openai_compatible','remote_ollama','crucible']],
+  ] as const) {
+    const category = categories.getByRole('button',{name:label,exact:true});
+    await category.click();
+    await expect(category).toHaveAttribute('aria-pressed','true');
+    await expect(provider.locator('option')).toHaveCount(ids.length);
+    for (const id of ids) {
+      await provider.selectOption(id);
       await expect(page.getByRole('combobox',{name:'Model',exact:true})).toBeVisible();
       await expect(page.getByRole('option',{name:'Second available model'})).toHaveCount(1);
       await page.getByRole('combobox',{name:'Model',exact:true}).selectOption({label:'Second available model'});
-      await expect(page.getByRole('textbox',{name:'Custom model identifier',exact:true})).toHaveCount(0);
     }
   }
-  await page.getByRole('button',{name:'Subscription',exact:true}).click();
-  await group.getByRole('button',{name:'ChatGPT subscription',exact:false}).click();
-  await expect(page.getByText('Connection key',{exact:true})).toHaveCount(0);
+  await categories.getByRole('button',{name:'Subscription',exact:true}).click();
+  await expect(provider).toHaveValue('gemini_cli');
+  await provider.selectOption('codex');
+  await expect(page.getByText('API key saved',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('textbox',{name:'Server address',exact:true})).toHaveCount(0);
   await page.getByRole('combobox',{name:'Model',exact:true}).selectOption('codex-two');
-  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await page.getByRole('button',{name:'Save connection',exact:true}).click();
   await expect.poll(() => saved.length).toBe(1);
   expect(saved[0].provider).toBe('codex');expect(saved[0].model).toBe('codex-two');
   await page.screenshot({path:test.info().outputPath('chatgpt-settings.png'),fullPage:true});
@@ -52,12 +55,12 @@ test('every connection offers a model select and ChatGPT uses subscription setup
 test('custom identifiers remain optional and saved endpoints survive provider changes',async({page})=>{
   await connectionFixture(page);await page.goto('/');
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Settings',exact:true}).click();
-  await page.getByRole('button',{name:'My own models',exact:true}).click();
-  await page.getByRole('button',{name:'Kaggle / custom AI',exact:false}).click();
+  await page.getByRole('button',{name:'Custom LLMs',exact:true}).click();
+  await page.getByRole('combobox',{name:'Provider',exact:true}).selectOption('openai_compatible');
   await expect(page.getByRole('textbox',{name:'Server address',exact:true})).toHaveValue('https://fixture.example/v1');
   await page.getByRole('combobox',{name:'Model',exact:true}).selectOption('__custom__');
   await page.getByRole('textbox',{name:'Custom model identifier',exact:true}).fill('custom-new');
-  await expect(page.getByRole('button',{name:'Save',exact:true})).toBeEnabled();
+  await expect(page.getByRole('button',{name:'Save connection',exact:true})).toBeEnabled();
 });
 
 test('failed Full Disk Access probe does not claim a denied grant or show process dropdown',async({page})=>{

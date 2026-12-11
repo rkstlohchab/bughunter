@@ -119,7 +119,7 @@ def test_setup_check_is_passive_and_keeps_unknown_permissions_distinct(app, monk
 def test_task_start_requires_review_of_current_scope_and_reports_once(app, monkeypatch):
     project=app.policy.save_project({'name':'Fixture','scope':['https://example.test/'],
         'authorization':'Fixture public pages','read_only_paths':['/'],'max_requests':15})
-    app.store.set_setting('gateway',{'verified_at':time.time()})
+    app.store.set_setting('gateway',{'verified_at':time.time(),'verified_protocols':['http','https']})
     calls=[]
     def start(**kwargs):
         calls.append(kwargs)

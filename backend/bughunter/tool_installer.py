@@ -92,8 +92,12 @@ class ToolInstaller:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
                 exe=Path(p.chromium.executable_path)
-                cache=next((parent for parent in exe.parents if parent.name=='ms-playwright'),exe.parent.parent)
-                return exe.is_file() or any(cache.glob('chromium_headless_shell-*/*/headless_shell')) or any(cache.glob('chromium_headless_shell-*/*/chrome-headless-shell.exe')) or any(cache.glob('chromium_headless_shell-*/*/chrome-headless-shell'))
+                revision = next((parent for parent in exe.parents if re.fullmatch(r'chromium-\d+', parent.name)), None)
+                if revision is None:
+                    return False
+                shell = revision.with_name(revision.name.replace('chromium-', 'chromium_headless_shell-', 1))
+                return any(path.is_file() for pattern in ('*/headless_shell', '*/headless_shell.exe',
+                    '*/chrome-headless-shell', '*/chrome-headless-shell.exe') for path in shell.glob(pattern))
         if package not in PACKAGES:
             if platform.system()=='Darwin':argv=[executable('brew'),'list','--versions',pkg['identifier']]
             elif platform.system()=='Windows':argv=[executable('winget'),'list','--exact','--id',pkg['identifier'],'--disable-interactivity','--accept-source-agreements']
@@ -158,13 +162,20 @@ class ToolInstaller:
                           'status':'Executable found' if plan['installed'] else plan['detail'],'command':plan['command'],'supported':plan['supported']})
         return {'supported':platform.system() in {'Darwin','Windows','Linux'},'homebrew_available':bool(executable('brew')),'items':items}
 
-    def install(self,package,approved=False,run_id=None):
+    def install(self,package,approved=False,run_id=None,*,join_existing=False):
         self.store.require_desktop_owner()
         if approved is not True:raise ValueError('Review and approve the installation first.')
         plan=self.plan(package)
         if not plan['ready_to_install']:raise ValueError(plan['detail'])
         with self._lock:
             if self.store.setting('emergency_stop',False):raise ValueError('Task execution is stopped.')
+            if join_existing and package == 'browser-runtime':
+                for id in self._running:
+                    existing = self.store.get('setup_job', id)
+                    if existing and existing['package'] == package:
+                        return existing
+                if self.installed(package):
+                    return {'id': None}
             if self._running:raise ValueError('Another installation is already running. Wait for its result.')
             generation=self.store.setting('stop_generation',0)
             job=self.store.put('setup_job',{'package':package,'run_id':run_id,'status':'running','phase':'package_manager','started_at':now(),'started_epoch':time.time(),

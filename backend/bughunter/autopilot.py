@@ -440,6 +440,7 @@ class Autopilot:
             pages=params.get('max_pages',12)
             return self.app.website_audit.start(project_id=project, approved=True, max_pages=pages, render_public=params.get('render_public',False),
                 discover_endpoints=params.get('discover_endpoints',False), check_cors=params.get('check_cors',False),
+                active_checks=params.get('active_checks',False), run_nuclei=params.get('run_nuclei',False),
                 max_requests=params.get('max_requests',80), max_depth=params.get('max_depth',4), seed_url=params.get('seed_url'))
         task=self._record(project,text,mode)
         try:

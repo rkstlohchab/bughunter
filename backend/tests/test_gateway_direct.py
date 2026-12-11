@@ -67,6 +67,8 @@ def test_wrong_https_receipt_fails_closed(runner,monkeypatch):
             store.set_setting('gateway_last_probe',{'nonce':token,'scheme':'http','at':1})
             return SimpleNamespace(status_code=200,json=lambda:{'nonce':token})
     monkeypatch.setattr(httpx,'Client',Client)
-    with pytest.raises(ValueError,match='verification failed'):
+    with pytest.raises(ValueError,match='verification failed at the HTTPS check'):
         service.gateway_verify_direct()
     assert not store.setting('gateway',{}).get('verified_at')
+    assert not store.setting('gateway',{}).get('verified_protocols')
+    assert 'HTTPS check' in (store.root / 'gateway.log').read_text()

@@ -1,8 +1,10 @@
 """Discover existing app RPCs without exposing credentials, task grants or approval controls."""
 from __future__ import annotations
+
 from types import CodeType
 
 FAMILIES={
+ 'pentest':'Native website assessments using the current AI, shared Library, project tools, phase plans, evidence and reports; no external PentAGI service required',
  'testing':'Integrated website assessments: native discovery, advanced planner/workers, live tool catalog, tool delegation, linked task control, evidence, graphs and reports',
  'system':'Device OS status and observed installed application metadata',
  'sources':'Library imports, extraction, citations and analysis profiles',
@@ -30,6 +32,12 @@ EXCLUDED={'projects.create','projects.update','projects.delete','sources.delete'
  'setup.install','setup.cancel','gamelab.start_recipe','gamelab.start_fullkit','gamelab.stop_recipe',
  'gamelab.chat_start','gamelab.chat_send','gamelab.chat_stop'}
 EXAMPLES={
+ 'tools.probe':{'url':'in_scope_url'}, 'tools.crawl':{'url':'in_scope_url'},
+ 'tools.nuclei':{'urls':['in_scope_url']},
+ 'pentest.catalog':{}, 'pentest.profiles':{}, 'pentest.list':{},
+ 'pentest.create':{'profile':'web_app','goal':'Assess this project and record evidence-backed findings'},
+ 'pentest.status':{'flow_id':'native_flow_id'}, 'pentest.stop':{'flow_id':'native_flow_id'},
+ 'pentest.export':{'flow_id':'native_flow_id'},
  'testing.capabilities':{},'testing.guide':{'offset':0,'limit':100},'testing.tools':{'query':'HTTP','offset':0,'limit':20},
  'testing.start':{'goal':'Assess this project and record evidence-backed findings','request_id':'unique_request_id'},
  'testing.status':{'request_id':'unique_request_id'},
@@ -39,6 +47,13 @@ EXAMPLES={
  'testing.delegate':{'link_id':'linked_assessment_id','tool':'key_from_testing.tools','arguments':{}},
  'testing.finding':{'link_id':'linked_assessment_id','finding_id':'numeric_finding_id'},
  'testing.export':{'link_id':'linked_assessment_id'},
+ 'testing.profiles':{},'testing.attach':{'task_id':'numeric_engine_task_id'},
+ 'testing.pending':{'link_id':'linked_assessment_id'},
+ 'testing.decide':{'link_id':'linked_assessment_id','approval_id':'numeric_approval_id','decision':'denied'},
+ 'testing.traffic':{'link_id':'linked_assessment_id','host':'host_from_project_scope','page':0},
+ 'testing.exchange':{'link_id':'linked_assessment_id','exchange_id':'exchange_id_from_traffic'},
+ 'testing.import_finding':{'link_id':'linked_assessment_id','finding_id':'numeric_finding_id'},
+ 'testing.api':{'method':'GET','path':'/api/agents','params':{},'body':{}},
  'burp.health':{},'burp.history':{},'burp.issues':{},'burp.web.review':{},'burp.audit.status':{},
  'burp.repeater.open':{'history_id':42},'burp.audit.start':{'history_id':42},'burp.audit.stop':{},
  'sources.list':{},'sources.coverage':{'source_id':'source_id'},
@@ -70,6 +85,7 @@ class HarnessActions:
             code=getattr(fn,'__code__',None)
             if code:methods.update(literals(code))
         methods.add('gamelab.setup')
+        methods.update({'tools.status','tools.probe','tools.crawl','tools.browser','tools.discover','tools.nuclei'})
         items=[]
         for method in sorted(methods):
             family=method.split('.')[0]
@@ -91,8 +107,23 @@ class HarnessActions:
         if method not in {row['method'] for row in self.catalog(query=method,limit=50)['items']}:
             raise ValueError('This action is not exposed to Chat. Choose an exact method from app_features.')
         params=dict(params or {})
+        if method in {'tools.probe','tools.crawl','tools.browser','tools.discover','tools.nuclei','findings.save'}:
+            if not project_id or params.get('project_id') not in (None, project_id):
+                raise ValueError('Use the current task’s website project.')
+            params['project_id'] = project_id
+        if method == 'findings.save':
+            return self.app.reports.save(params, agent=True)
+        if method.startswith('pentest.'):
+            if method in {'pentest.create', 'pentest.list'}:
+                if not project_id or params.get('project_id') not in (None, project_id):
+                    raise ValueError('Choose this task’s website project before using native assessments.')
+                params['project_id'] = project_id
+            elif params.get('flow_id'):
+                flow = self.app.pentest._flow(params['flow_id'])
+                if not project_id or flow['project_id'] != project_id:
+                    raise ValueError('Use a flow from this project.')
         if method.startswith('testing.'):
-            if method in {'testing.start', 'testing.status', 'testing.tasks'}:
+            if method in {'testing.start', 'testing.status', 'testing.tasks', 'testing.attach'}:
                 if not project_id:
                     raise ValueError('Choose a website project before using this action.')
                 if params.get('project_id') not in (None, project_id):
@@ -102,6 +133,16 @@ class HarnessActions:
                 if not project_id:
                     raise ValueError('Choose a website project before reading assessment evidence.')
                 self.app.artex._link(params['link_id'], project_id)
+            if method == 'testing.decide' and params.get('decision') == 'allowed':
+                # Approving a held engine action is outward-facing: allow it only under the
+                # operator's Autonomous-requests setting, never on the model's word. Denying is always permitted.
+                from .autonomy import enabled as autonomy_enabled
+                try:
+                    approved = bool(autonomy_enabled(self.app.store))
+                except Exception:  # noqa: BLE001 - a settings read failure denies, never allows.
+                    approved = False
+                if not approved:
+                    raise PermissionError('Autonomous requests are off. Allow this advanced-engine action from the ARTEX panel, or turn Autonomous requests on in Settings → General.')
         if method.startswith('burp.'):
             # Burp always acts for this task's project; the model cannot aim it elsewhere.
             params['project_id']=project_id
@@ -110,7 +151,7 @@ class HarnessActions:
                 # Authorization comes from the operator's Autonomous-requests setting, never the model.
                 from .autonomy import enabled as autonomy_enabled
                 try:params['approved']=bool(autonomy_enabled(self.app.store))
-                except Exception:params['approved']=False
+                except Exception:params['approved']=False  # noqa: BLE001 - retain a denied action if settings cannot be read.
                 if not params['approved']:
                     raise PermissionError('Autonomous requests are off. Ask the user to start this Burp action from the desktop, or turn Autonomous requests on in Settings → General.')
         if method in {'sources.list','knowledge.search','knowledge.graph','knowledge.integrity','traffic.list','findings.list','sources.import'}:

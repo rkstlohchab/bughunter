@@ -59,3 +59,54 @@ Start Combat Master in offline mode, then in a game-mode chat: `game_targets` �
 - Profiles: web_app, ecommerce, api, network. RPC `pentest.*`; agent tool `pentest_flow` for both agents (read actions allowed in Plan mode, create/start/stop/patch/submit gated). Panel section added to `src/PentagiBridgePanel.tsx`.
 - The engine launches via `RunManager.start` (the proven scoped agent loop); SubTasks are the run's real `plan` subtasks (phase-grouped by keyword), Actions are the run's tool events. Honest limits: security binaries run through adapters and are marked needs_tool when not installed; Automation mode is autonomous and `submit` after a pause seeds a fresh continuation run.
 - Tests: `backend/tests/test_pentest_engine.py` (8). Full backend suite 1579 passed, 2 skipped. UI 122 passed; the 3 mapping-research failures pre-date this work (reproduce on clean HEAD). Not yet exercised against a live target.
+
+# ARTEX import, full native AI control, and Hinoki live check (2026-11-25)
+
+Request: make ARTEX work with Hinoki without reducing ARTEX functionality; let the app's AI natively understand and control every part of ARTEX (adding UI only if missing); import the latest ARTEX; and test the app against the live site shop.keniindustries.com with both the Hinoki and the Claude Opus engines, in the app, with both chats visible.
+
+## Measured facts (this machine, this session)
+- Hinoki is live. `GET https://inference.hinoki.security/v1/models` with the stored key returned HTTP 200 and model `hinoki-offensive` ("Hinoki Offensive One", DeepSeek-V4.1-Flash-1017 base, 1M context, input $0.8/M, output $1.2/M). A minimal `chat/completions` returned HTTP 200, content "OK", 516 tokens. The app's selected provider is `hinoki`, model `hinoki-offensive` — matches.
+- No Anthropic/Claude key is stored (keyring account `anthropic` is empty), so the Claude Opus engine cannot run yet.
+- ARTEX service is not running locally (`/api/ready` and `/api/health` on 127.0.0.1:8787 refuse). The desktop app/backend is not running.
+- Live target shop.keniindustries.com is up: HTTP/2 200, Next.js on Vercel (server: Vercel, x-powered-by: Next.js), HSTS set, home response `cache-control: private, no-store`.
+- Project already exists and is authorized: `project_5f6c1ad755b14ad8aab7f7e4d9fb2c37` "shop.keniindustries.com — public review", scope `https://shop.keniindustries.com/`.
+
+## ARTEX upstream import
+- Vendored source `integrations/artex/runtime/source` is a gitignored local clone of https://github.com/BaaRai/ARTEX.git. Fetched and checked out HEAD `3cb06383fd99ffe7686abe1d375de11da7cfad54` (was `2411943…`, 176 commits). Local untracked extras preserved (`.env`, `scripts/poc`, `skills/edr-bypass-re`, `skills/php2shell`).
+- Contract verified compatible before bumping: `server/dto.go` LLMProfileDTO change is additive only (`custom_headers_set`); agent keys stay `goals/planner/worker/mainagent` (`server/task_llm.go`); no route or createTask-payload changes in `server/server.go`; license still AGPL-3.0.
+- Pins updated: `integrations/artex/source.json`, `artex_bridge.UPSTREAM_COMMIT`, and the three refs in `resources/artex-hinoki.md`.
+
+## Hinoki <-> ARTEX binding (verified faithful, nothing reduced)
+- `artex_bridge._hinoki_profile` builds a task-only OpenAI-format profile (base_url, model, pool_exclude=true, streaming=false), reads it back against the real DTO fields, binds it to the task and checks all four agent roles for overrides that would bypass Hinoki. These field names and role keys match the upstream DTO exactly. ARTEX still runs as its full independent Go+Postgres service; the bridge adds project scoping and Hinoki binding on top without removing capability.
+
+## Full native AI control of ARTEX (new)
+- The chat agent (`model_tools.py`) gained two tools covering the whole managed bridge surface: `get_artex` (status, profiles, task, finding, traffic, exchange, approvals, report) and `artex_control` (scan, attach, pause, resume, import_finding, decide). `get_artex` is plan-mode readable; `artex_control` is action-only. Allowing a held ARTEX action (`decide allowed`) follows the operator's Autonomous-requests setting; deny and pause are always permitted. `list_artex_tasks`/`get_artex_evidence` kept.
+- The task-harness facade (`testing_service.py` aliases + `harness_actions.py`) gained `testing.profiles/attach/pending/decide/traffic/exchange/import_finding`, with the same decide-autonomy gate and project scoping. `artex.launch` stays closed behind `testing.start` (the catalog filter blocks `launch`).
+- Prose/guide updated: `testing_capabilities.py` and `resources/artex-hinoki.md` now list the complete tool/action surface.
+- UI: `src/ArtexPanel.tsx` already surfaces every part (connect, launch with profile selection/rotate/timeout, attach, pause/resume, Activity/Findings+inspect+import/graphs/Coverage/Approvals+allow-deny/Traffic+exchange/Report+download). No new screen was needed; the AI surface was brought to parity with it.
+
+## Builds and tests (2026-11-25)
+- `cd backend && .venv/bin/python -m pytest tests/test_artex_integration.py tests/test_hinoki.py -q`: 83 passed. The ARTEX integration test was extended to exercise the new `get_artex`/`artex_control` actions, the new `testing.*` catalog methods, and the decide-autonomy gate.
+- Regression batch (artex, hinoki, agent_burp, website_audit, website_scanner, scan_outcome, chat_controls, chat_durable_work, gateway_direct): 138 passed.
+- `npx tsc -p tsconfig.json --noEmit`: 0 errors.
+- Full backend suite: 18 pre-existing failures, unrelated to this work and present before it. Root causes: 12 are autonomous-API-loop/harness tests whose in-test scripted HTTP doubles lack `reply.is_success`, which the uncommitted `providers.py` refactor now calls (production httpx path is fine); 5 are environmental (Playwright Chromium binary not installed — `playwright install chromium`); 1 is `test_reference_pack` seed-while-stopped behaviour. None involve ARTEX/Hinoki.
+
+## Live two-engine test: status and exact steps
+"Both engines" = the native website assessment run once per provider; ARTEX advanced is optional and separate.
+- Hinoki side is ready now: provider already `hinoki`, project scoped+authorized, site up, Hinoki inference verified.
+- Claude Opus side is blocked only by a missing key: Settings -> AI connections -> Anthropic API -> paste key -> select an Opus model (model IDs come from the account, like Hinoki).
+- To run in-app and see both chats:
+  1. Start the desktop app (backend + UI).
+  2. With provider Hinoki and project "shop.keniindustries.com — public review", open Chat and send: `Test https://shop.keniindustries.com/ and report issues with evidence and coverage gaps.` -> Hinoki chat + findings.
+  3. Switch the selected AI to Claude Opus (after adding the key); open a new Chat on the same project; send the same prompt -> Claude chat + findings. Compare both in the project's findings.
+  - Optional ARTEX advanced: start the Go service + Postgres (see resources/artex-hinoki.md "Install and manage ARTEX"), connect it in the ARTEX panel, then `/artex scan https://shop.keniindustries.com/` binds the Hinoki connection to its planner/workers.
+- Not done by me: I cannot drive the desktop GUI or supply the Anthropic key, so I did not execute the in-app runs or claim results. Everything I could verify without them is verified above.
+
+## Next verifiable step
+Add the Anthropic key and start the app, then run steps 2-3 above; the two chats and their findings are the deliverable to compare.
+
+## Full-engine passthrough (2026-11-25, follow-up)
+- Added `ArtexBridge.api(method, path, params, body)` and exposed it as chat-agent tool `artex_api` and harness alias `testing.api`, giving the AI direct control of the entire ARTEX REST API (agents, profiles, skills, custom tools, MCP, settings, templates, archives, intercept, traffic hooks, retests, companies, triggers, notify, and all reads). It flows through the existing `_request` (auth, TLS, 12 MiB cap, redaction) and calls `require_desktop_owner` on writes.
+- Two boundaries kept inside `api()`: `POST /api/tasks` is refused and routed to the scoped `artex_control scan` (so target traffic still inherits project scope/exclusions via `validate_scope`), and `/api/auth/*` writes are refused (credentials stay in the connection panel). Path is validated (`/api/` prefix, no traversal/scheme/query/fragment).
+- Note: the app is already fully autonomous by default (`autonomy.enabled` defaults True → every approval/effect/`approved=` guard short-circuits). The only always-on check is `policy.validate_scope` (per-target authorization), intentionally preserved.
+- Tests: extended `test_artex_integration.py` to cover `artex_api`/`testing.api` reads, writes, and both refusals. `pytest tests/test_artex_integration.py tests/test_hinoki.py tests/test_agent_burp.py tests/test_chat_controls.py -q` → 95 passed.

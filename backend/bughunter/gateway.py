@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import time
 from urllib.parse import urlsplit
 
@@ -21,6 +22,10 @@ class PolicyGateway:
         self.policy = PolicyService(store)
         self.allowed_connections = {}
         self.pending_connections = {}
+
+    def running(self):
+        from mitmproxy import ctx
+        self.store.set_setting("gateway_runtime", {"port": ctx.options.listen_port, "pid": os.getpid(), "started_at": now()})
 
     def _response(self, flow, code, data):
         from mitmproxy.http import Response
@@ -183,12 +188,14 @@ async def run_gateway(store: Store, port: int = 8091):
     confdir = store.root / "gateway"
     confdir.mkdir(mode=0o700, exist_ok=True)
     options_ = options.Options(listen_host="127.0.0.1", listen_port=port, confdir=str(confdir))
-    master = DumpMaster(options_, with_termlog=False, with_dumper=False)
-    master.options.update(connection_strategy="lazy", upstream_cert=False, body_size_limit="8m", http2=True, block_global=False)
+    master = DumpMaster(options_, with_termlog=True, with_dumper=False)
+    master.options.update(connection_strategy="lazy", upstream_cert=False, body_size_limit="8m", http2=True,
+                          block_global=False, termlog_verbosity="error")
     master.addons.add(PolicyGateway(store))
-    store.set_setting("gateway_runtime", {"port": port, "started_at": now()})
     try: await master.run()
-    finally: store.set_setting("gateway_runtime", {})
+    finally:
+        if store.setting("gateway_runtime", {}).get("pid") == os.getpid():
+            store.set_setting("gateway_runtime", {})
 
 
 def main():

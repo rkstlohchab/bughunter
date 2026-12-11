@@ -328,8 +328,13 @@ class OperatorAgent:
                     return output
                 # Call the provider for one turn
                 try:
+                    # The Chat spending choice also covers tasks limited to
+                    # Computer access. Specialist runs keep their own controls.
+                    provider_settings = settings
+                    if record.get('harness_id') and grant_session.get('mode') == 'task' and set(grant_session['grants']) == {'computer'}:
+                        provider_settings = {**settings, '_usage_store': self.store}
                     response = provider_api.single_tool_turn(
-                        provider_cfg=settings,
+                        provider_cfg=provider_settings,
                         transcript=transcript,
                         tool_specs=tools.specs(),
                         check=tools.check,

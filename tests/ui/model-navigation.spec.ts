@@ -75,7 +75,7 @@ test('versioned selection appears before a slow catalog refresh and offers provi
   await expect(page.getByRole('menuitemradio',{name:'Claude Sonnet 4.6',exact:true})).toHaveAttribute('aria-checked','true');
 });
 
-test('Settings saves the chosen version and its supported effort together',async({page})=>{
+test('Settings saves a new model with its provider default effort',async({page})=>{
   await chatFixture(page);const saves:any[]=[];
   const models=[{id:'claude-opus-4-7',label:'Claude Opus 4.7',effort:{levels:['low','medium','high','xhigh','max']}},
     {id:'claude-sonnet-4-6',label:'Claude Sonnet 4.6',effort:{levels:['low','medium','high','max']}}];
@@ -91,13 +91,10 @@ test('Settings saves the chosen version and its supported effort together',async
   });
   await page.goto('/');await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('combobox',{name:'Model',exact:true}).selectOption('claude-sonnet-4-6');
-  const effort=page.getByRole('slider',{name:'Reasoning effort',exact:true});
-  await expect(page.getByRole('button',{name:'Use provider default effort',exact:true})).toHaveAttribute('aria-pressed','true');
-  await expect(page.getByRole('button',{name:'Set effort to Extra high',exact:true})).toHaveCount(0);
-  await effort.focus();await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');
-  await expect(effort).toHaveAttribute('aria-valuetext','Medium');await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByRole('slider',{name:'Reasoning effort',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Save connection',exact:true}).click();
   await expect.poll(()=>saves.length).toBe(1);
-  expect(saves[0]).toMatchObject({provider:'claude_code',model:'claude-sonnet-4-6',reasoning_effort:'medium'});
+  expect(saves[0]).toMatchObject({provider:'claude_code',model:'claude-sonnet-4-6',reasoning_effort:''});
 });
 
 test('three model categories expose provider models on hover, click and keyboard',async({page})=>{

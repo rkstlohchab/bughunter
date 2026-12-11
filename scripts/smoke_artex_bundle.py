@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -53,15 +54,29 @@ def main():
         try:
             assert call('settings.hinoki')['delivery'] == 'hosted_api'
             assert 'ARTEX and Hinoki' in call('testing.guide', {'limit': 5})['text']
-            assert call('testing.capabilities')['native']['available']
-            project = call('projects.save', {'name': 'Packaged fixture', 'scope': ['https://bundle.example.test/'], 'authorization': 'Temporary metadata fixture'})
+            capabilities = call('testing.capabilities')
+            assert capabilities['native']['available']
+            qa = capabilities['routine_qa']
+            assert 'json_response' in qa['checks'] and qa['runtime']['logical_cpus'] > 0
+            assert call('system.status')['qa_auto_install_browser'] is False
+            assert call('settings.qa_browser', {'enabled': True})['enabled'] is True
+            assert call('testing.capabilities')['routine_qa']['automatic_browser_setup'] is True
             store = Store(root)
-            kinds = ['artex_chat_request', 'testing_request', 'testing_start']
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                port = listener.getsockname()[1]
+            call('settings.save', {'gateway_port': port})
+            store.set_setting('gateway_runtime', {'port': port, 'pid': -1})
+            proof = call('website.audit.verify_gateway')
+            assert proof['protocols'] == ['http', 'https'] and proof['verified']
+            assert store.list('traffic') == []
+            project = call('projects.save', {'name': 'Packaged fixture', 'scope': ['https://bundle.example.test/'], 'authorization': 'Temporary metadata fixture'})
+            kinds = ['artex_chat_request', 'testing_request', 'testing_start', 'website_qa_request']
             for kind in kinds:
                 store.put(kind, {'project_id': project['id']})
             call('projects.delete', {'id': project['id']})
             assert not any(store.list(kind) for kind in kinds), 'Packaged receipt cleanup is stale'
-            print('PASS: packaged backend RPC, Hinoki metadata, bundled guide, testing capabilities and project receipt cleanup.')
+            print('PASS: packaged backend, Hinoki metadata, QA settings, HTTP and HTTPS gateway probes, and project receipt cleanup.')
         finally:
             process.stdin.close()
             try:

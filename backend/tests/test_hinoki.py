@@ -61,6 +61,44 @@ def test_hinoki_respects_local_only_before_any_request(monkeypatch):
         single_tool_turn(provider_cfg={**DEFAULT_SETTINGS, 'provider': 'hinoki', 'local_only': True}, transcript=[], tool_specs=[])
 
 
+def test_hinoki_can_chat_without_a_local_cap_or_manual_pricing(tmp_path, monkeypatch):
+    from bughunter.chat import ChatService
+
+    store = Store(tmp_path)
+    settings = ProviderSettings(store)
+    settings.save({'provider': 'hinoki', 'model': 'account-model-id', 'api_spending_mode': 'daily'})
+    monkeypatch.setattr('bughunter.providers.keyring.get_password', lambda *_: 'fixture-key')
+    seen = []
+    client = httpx.Client
+
+    def handle(request):
+        seen.append(request)
+        return httpx.Response(200, json={'choices': [{'message': {'content': 'Ready.'}}]})
+
+    monkeypatch.setattr(httpx, 'Client', lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(handle)))
+    reply = ChatService(store, settings).send({'message': 'Say ready.'})
+    assert reply['messages'][-1]['content'] == 'Ready.'
+    assert str(seen[0].url) == BASE_URL + '/chat/completions'
+
+
+def test_daily_cap_settles_usage_and_blocks_the_next_reservation(tmp_path):
+    from bughunter.api_spending import reserve_chat
+
+    store = Store(tmp_path)
+    settings = ProviderSettings(store)
+    config = {'provider': 'hinoki', 'api_spending_mode': 'daily', 'api_daily_budget_usd': 0.08}
+    with pytest.raises(ValueError, match='verified rates'):
+        settings.save(config)
+    config = settings.save({**config, 'pricing_confirmed': True,
+                            'input_price_per_million': 100, 'output_price_per_million': 100})
+    with reserve_chat(store, config, {'messages': []}, 100) as settle:
+        settle({'prompt_tokens': 130, 'completion_tokens': 20})
+    with reserve_chat(store, config, {'messages': []}, 100) as settle:
+        settle({'prompt_tokens': 130, 'completion_tokens': 20})
+    with pytest.raises(ValueError, match='exceed your daily API budget'), reserve_chat(store, config, {'messages': []}, 100):
+        pytest.fail('Inference must not start while over the daily budget')
+
+
 def test_all_provider_prompts_receive_the_shared_testing_guide():
     from bughunter.desktop_capabilities import add_desktop_capabilities
     from bughunter.testing_capabilities import add_testing_context

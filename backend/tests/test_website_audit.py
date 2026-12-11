@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from bughunter.adapters import ToolService
 from bughunter.website_audit import WebsiteAudit, eligible, inspect_page
 from bughunter.policy import PolicyService
 from bughunter.reports import ReportService
@@ -20,7 +21,7 @@ def app(tmp_path):
         'read_only_paths':['/', '/about', '/products', '/public/*'],
         'requests_per_second':2, 'max_requests':20, 'max_concurrency':1,
     })
-    store.set_setting('gateway',{'verified_at':time.time(), 'burp_proxy':'http://127.0.0.1:8080'})
+    store.set_setting('gateway',{'verified_at':time.time(),'verified_protocols':['http','https'], 'burp_proxy':'http://127.0.0.1:8080'})
     html={
        '/':'<html><a href="/about">About</a><a href="/products">Products</a><a href="https://attacker.example.test/">Offsite</a><a href="/checkout">Checkout</a><a href="/public/info">Info</a><a href="/about?admin=true">Query</a></html>',
        '/about':'<html><form action="http://insecure.example.test/post" method="post"><input name="pwd" type="password"></form><a href="/">Home</a></html>',
@@ -41,7 +42,7 @@ def app(tmp_path):
             'status':200,'headers':{'content-type':'text/html', 'x-content-type-options':'nosniff'},'body':html[route]},transmitted=False)
     # The policy still performs queuing/scope/integrity. Replace only the external transport.
     policy.execute=fake_execute
-    obj=SimpleNamespace(store=store,policy=policy,reports=ReportService(store),tasks=SimpleNamespace(describe=lambda r:r))
+    obj=SimpleNamespace(store=store,policy=policy,tools=ToolService(store,policy,None),reports=ReportService(store),tasks=SimpleNamespace(describe=lambda r:r))
     obj.sent=sent
     obj.audit=WebsiteAudit(obj)
     obj.project=project

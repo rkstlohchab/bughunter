@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, Download, History, LoaderCircle, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Paperclip, Plus, Search, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, Download, History, LoaderCircle, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Paperclip, Plus, RefreshCw, Search, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { Button } from './components';
 import { fileBase64, rpc } from './api';
-import { wantsMappingResearch, wantsHarnessTask, gameLabPrefix, wantsGameLab, wantsWebsiteScan, wantsWebsiteGuidance } from './taskIntent';
+import { wantsMappingResearch, wantsHarnessTask, gameLabPrefix, wantsGameLab, wantsWebsiteScan, wantsWebsiteGuidance, wantsAutonomousAssessment, hasWebsiteTarget } from './taskIntent';
+import { categoryFor } from './aiProviders';
 import { mappingActive, useMappingChat } from './useMappingChat';
 import MappingChatActivity from './MappingChatActivity';
 import GameRuntimeActivity from './GameRuntimeActivity';
@@ -15,6 +17,7 @@ import type { PentagiLaunch } from './PentagiChatScan';
 import { wantsPentagiScan } from './pentagiIntent';
 import { wantsArtex } from './artexIntent';
 import ArtexChatTask from './ArtexChatTask';
+import NativePentestTask from './NativePentestTask';
 import ChatPromptNavigator from './ChatPromptNavigator';
 import ChatTaskSetup from './ChatTaskSetup';
 import ChatModelPicker from './ChatModelPicker';
@@ -29,10 +32,12 @@ import type { RecordData as Row } from './api';
 type RecordData = Row;
 
 type ChatProps = { navigate: (page: 'Settings' | 'Team' | 'ARTEX') => void; projectId?: string; projectName?: string; stopped?:boolean; initialPrompt?:{id:number;text:string}|null; onPromptConsumed?:()=>void; selectProject?:(id:string)=>Promise<void>; offline?:boolean };
-type Message = { role: 'user' | 'assistant'; content: string; run_id?: string; task_id?: string; pending?: boolean; pentagi_flows?: PentagiFlow[]; pentagi_launch?: PentagiLaunch; artex_task?: Row; citations?:{title:string;url?:string;source_id?:string}[] };
+type Message = { id?: string; role: 'user' | 'assistant'; content: string; run_id?: string; task_id?: string; source?: string; pending?: boolean; pentagi_flows?: PentagiFlow[]; pentagi_launch?: PentagiLaunch; pentest_flow?: Row; artex_task?: Row; artex_report?: { delivery_id: string; task_id: string }; citations?:{title:string;url?:string;source_id?:string}[] };
 type Session = RecordData & { id: string; title: string; messages: Message[] };
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const PENTAGI_HISTORY_REQUEST = /^(?:\/pentagi\s+history|(?:please\s+)?(?:show|list|read)(?:\s+me)?\s+(?:(?:my|the|recent)\s+)?pentagi\s+(?:flow\s+history|flows))[.!?]?$/i;
+const CONTINUE_TASK = 'Continue the previous task from its recorded results.';
+const isContinueRequest = (message: string) => message.trim().replace(/[.!?]+$/, '').toLowerCase() === CONTINUE_TASK.slice(0, -1).toLowerCase();
 
 export default function Chat({ navigate, offline=false, projectId, projectName, stopped=false, initialPrompt, onPromptConsumed, selectProject }: ChatProps) {
   const [modeProfile,setModeProfile]=useState<ModeProfile>(defaultMode);
@@ -54,6 +59,8 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
   const [activeTask, setActiveTask] = useState<RecordData | null>(null);
   const [taskId, setTaskId] = useState('');
   const [trackingError, setTrackingError] = useState('');
+  const [reportError, setReportError] = useState('');
+  const [downloadingReport, setDownloadingReport] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyCollapsed, setHistoryCollapsed] = useState(() => { try { return localStorage.getItem('bughunter.chat.history.collapsed') === '1'; } catch { return false; } });
   useEffect(() => { try { localStorage.setItem('bughunter.chat.history.collapsed', historyCollapsed ? '1' : '0'); } catch { /* storage unavailable */ } }, [historyCollapsed]);
@@ -139,8 +146,53 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
   useEffect(()=>{followLatest.current=true;},[session?.id]);
   useEffect(() => {
     const stream=conversation.current;
-    if(stream && followLatest.current)stream.scrollTop=stream.scrollHeight;
+    const readingTask = stream?.querySelector('.chat-task-activity')?.contains(document.activeElement);
+    if(stream && followLatest.current && !readingTask)stream.scrollTop=stream.scrollHeight;
   }, [session?.messages?.length,session?.messages?.at(-1)?.content,sending]);
+  const hasAssessmentWork = Boolean(session?.harness_id || session?.run_id || session?.task_id || session?.messages.some(message => message.artex_task || message.pentest_flow));
+  useEffect(() => {
+    setReportError('');
+    if (!session?.id || !hasAssessmentWork || offline) return;
+    const chatId = session.id;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      if (!alive) return;
+      if (document.hidden) { timer = setTimeout(() => void poll(), 5000); return; }
+      try {
+        const result = await rpc<{ messages: Message[]; pending: boolean; errors: string[] }>('chat.artex_reports', { id: chatId });
+        if (!alive) return;
+        setReportError(result.errors?.length ? 'Report delivery delayed. Retrying automatically. ' + result.errors[0] : '');
+        // Merge only delivered reports: an older poll response must never
+        // replace a newer user turn, model reply or conversation selection.
+        setSession(current => {
+          if (!current || current.id !== chatId) return current;
+          const ids = new Set(current.messages.map(message => message.id).filter(Boolean));
+          const missing = (result.messages || []).filter(message => ['artex_report', 'pentest_report'].includes(message.source || '') && message.id && !ids.has(message.id));
+          return missing.length ? { ...current, messages: [...current.messages, ...missing] } : current;
+        });
+      } catch (error) {
+        if (alive) setReportError('Could not refresh saved assessment reports. Retrying automatically.');
+      }
+      if (alive) timer = setTimeout(() => void poll(), 5000);
+    };
+    void poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [session?.id, hasAssessmentWork, offline]);
+
+  async function downloadReport(deliveryId: string) {
+    if (!session?.id || downloadingReport) return;
+    setDownloadingReport(deliveryId);
+    try {
+      const result = await rpc<{ filename: string; content: string }>('chat.artex_report_export', { id: session.id, delivery_id: deliveryId });
+      const url = URL.createObjectURL(new Blob([result.content], { type: 'text/markdown;charset=utf-8' }));
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = result.filename; anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally { setDownloadingReport(''); }
+  }
   useEffect(() => { setTaskId(session?.harness_id?'':session?.task_id || session?.run_id || ''); }, [session?.id, session?.task_id, session?.run_id,session?.harness_id]);
   const pendingRun = session?.messages.find(message => message.pending)?.run_id;
   useEffect(() => {
@@ -211,7 +263,15 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
   },[session?.harness_id,harness?.status==='running',stopped]);
 
   const filteredHistory = history.filter(chat => String(chat.title || 'Chat').toLowerCase().includes(filter.toLowerCase()));
-  const canSend = !stopped && !setup && !harnessPlan && !loading && !sending && !importing && !mapping.busy && !(session?.mapping_id && !mapping.data) && !!text.trim() && (!attached.some(file=>file.has_images||file.kind==='image')||visionMode==='configured'||imageCapable);
+  const canSubmit = !stopped && !setup && !harnessPlan && !loading && !sending && !importing && !mapping.busy &&
+    !(session?.mapping_id && !mapping.data) && (!attached.some(file=>file.has_images||file.kind==='image')||visionMode==='configured'||imageCapable);
+  const canSend = canSubmit && !!text.trim();
+  const canContinueTask = harness && ['cancelled', 'interrupted', 'provider_error', 'crashed', 'max_turns'].includes(harness.status);
+  const previousRequest = canContinueTask
+    ? [...(session?.messages || [])].reverse().find(entry => entry.role === 'user' && !isContinueRequest(entry.content))?.content
+    : undefined;
+  const retryWebsiteRequest = previousRequest && !/^\/scan\b/i.test(previousRequest) &&
+    wantsWebsiteScan(previousRequest) && (projectId || hasWebsiteTarget(previousRequest)) ? previousRequest : undefined;
 
   useEffect(()=>{if(voiceSubmit&&canSend){setVoiceSubmit(false);void send();}},[voiceSubmit,text,canSend]);
 
@@ -253,18 +313,19 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
     setHarness(result);setSession(result.session as Session);setText('');setAttached([]);setSending(result.status==='running');void refreshHistory();
   }
 
-  async function send() {
-    if (!canSend || sendGuard.current) return;
+  async function send(retry?: string) {
+    const draft = retry || text.trim();
+    if (!canSubmit || !draft || sendGuard.current) return;
     sendGuard.current = true;
     const version = scopeVersion.current;
-    const message = text.trim();
+    const message = retryWebsiteRequest && isContinueRequest(draft) ? retryWebsiteRequest : draft;
     const wantsPentagiHistory = PENTAGI_HISTORY_REQUEST.test(message);
     const pentagiScan = wantsPentagiScan(message);
     followLatest.current=true;
     setSending(wantsPentagiHistory ? 'pentagi_history' : pentagiScan ? 'pentagi_scan' : true); setError(''); setActiveTask(null);
     try {
-      const websiteAction = wantsWebsiteScan(message) || wantsArtex(message) || pentagiScan;
-      if (wantsWebsiteGuidance(message) || (websiteAction && (websiteChoice === 'guide' || modeProfile.execution_mode === 'plan'))) {
+      const websiteAction = wantsWebsiteScan(message) || wantsAutonomousAssessment(message) || wantsArtex(message) || pentagiScan;
+      if (wantsWebsiteGuidance(message) || (websiteAction && ((!retry && websiteChoice === 'guide') || modeProfile.execution_mode === 'plan'))) {
         const saved = await rpc<Session>('chat.send', { id: session?.id, project_id: projectId || null,
           message, website_guidance: true,
           attachment_ids: attached.map(file => file.id), vision_mode: visionMode, web_search_mode: 'off' });
@@ -279,24 +340,35 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
         if (version !== scopeVersion.current) return;
         setSession(saved); setText(''); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
       }
-      if (wantsWebsiteScan(message) && (projectId || /https?:\/\//i.test(message))) {
+      if (wantsAutonomousAssessment(message) || (wantsWebsiteScan(message) && !/^\/scan\b/i.test(message) && (projectId || hasWebsiteTarget(message)))) {
+        const key = JSON.stringify(['automatic', session?.id, projectId, message, attached.map(file => file.id)]);
+        if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
+        const saved = await rpc<Session>('chat.send', { id: session?.id, message, project_id: projectId || null,
+          request_id: pentagiRequest.current.id, agent_tools: true,
+          attachment_ids: attached.map(file => file.id), vision_mode: visionMode,
+          web_search_mode: modeProfile.web_search_mode || 'auto' });
+        if (version !== scopeVersion.current) return;
+        setSession(saved); setText(''); setAttached([]); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
+      }
+      if (wantsWebsiteScan(message) && (projectId || hasWebsiteTarget(message))) {
         if (attached.length) throw new Error('Send the website scan URL separately from attachments.');
         const key = JSON.stringify(['website', session?.id, projectId, message]);
         if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
-        const saved = await rpc<Session>('chat.website_scan', { id: session?.id, message, project_id: projectId || null, request_id: pentagiRequest.current.id });
+        const saved = await rpc<Session>('chat.website_scan', { id: session?.id, message, project_id: projectId || null, request_id: pentagiRequest.current.id, routine_qa: !/^\/scan\b/i.test(message) });
         if (version !== scopeVersion.current) return;
-        setSession(saved); setText(''); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
+        setHarness(null); setSession(saved); setText(''); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
       }
       if (pentagiScan) {
         if (attached.length) throw new Error('Send the PentAGI URL as a separate message without attachments.');
         const key = JSON.stringify([session?.id, projectId, message]);
         if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
-        const saved = await rpc<Session>('chat.pentagi_scan', { id: session?.id, message, project_id: projectId || null, request_id: pentagiRequest.current.id });
+        const method = /\bexternal\s+pentagi\b/i.test(message) ? 'chat.pentagi_scan' : 'chat.pentest_scan';
+        const saved = await rpc<Session>(method, { id: session?.id, message, project_id: projectId || null, request_id: pentagiRequest.current.id });
         if (version !== scopeVersion.current) return;
         setSession(saved); setText(''); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
       }
       if (wantsPentagiHistory) {
-        const saved = await rpc<Session>('chat.pentagi_history', { id: session?.id, message, project_id: projectId || null });
+        const saved = await rpc<Session>('chat.pentest_scan', { id: session?.id, message, project_id: projectId || null });
         if (version !== scopeVersion.current) return;
         setSession(saved); setText(''); setSending(false); await refreshHistory(); return;
       }
@@ -328,7 +400,10 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
         if(version!==scopeVersion.current)return;
         setHarness(result);setSession(result.session as Session);setText('');setSending(result.status==='running');return;
       }
-      if(gameRequest || wantsHarnessTask(message) || (!leavingForLearning&&/\b(?:github|vercel|plugin|connector|deploy(?:ment)?)\b/i.test(message)) || modeProfile.execution_mode!=='auto' || (modeProfile.permissions_configured&&!leavingForLearning)){
+      const taskRequest = gameRequest || wantsHarnessTask(message) ||
+        (!leavingForLearning && /\b(?:github|vercel|plugin|connector|deploy(?:ment)?)\b/i.test(message));
+      const directReply = !taskRequest && categoryFor(activeModel.provider) === 'api';
+      if(taskRequest || (!directReply && (modeProfile.execution_mode!=='auto' || (modeProfile.permissions_configured&&!leavingForLearning)))){
         const prefix=gameLabPrefix(message);
         const body=prefix?message.slice(prefix.length).trim()||'Help me inspect my game setup':message.replace(/^\/task\s*/i,'');
         if(modeProfile.permissions_configured){await startConfiguredHarness(body,gameRequest?'game':'task',version);return;}
@@ -344,6 +419,16 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
           if (version !== scopeVersion.current) return;
           setSession(saved); setText(''); setAttached([]); setSending(false); await refreshHistory(); return;
         }
+      }
+      if (directReply) {
+        const key = JSON.stringify(['automatic', session?.id, projectId, message, attached.map(file => file.id)]);
+        if (pentagiRequest.current?.key !== key) pentagiRequest.current = { key, id: crypto.randomUUID() };
+        const saved = await rpc<Session>('chat.send', { id: session?.id, message, project_id: projectId || null,
+          agent_tools: true, request_id: pentagiRequest.current.id,
+          attachment_ids: attached.map(file => file.id), vision_mode: visionMode,
+          web_search_mode: modeProfile.web_search_mode || 'auto', web_search: modeProfile.web_search_mode === 'on' });
+        if (version !== scopeVersion.current) return;
+        setSession(saved); setText(''); setAttached([]); setSending(false); pentagiRequest.current = null; await refreshHistory(); return;
       }
       const started = await rpc<{ session: Session; run_id: string; cursor: number }>('chat.agent', {
         id: session?.id, message, project_id: projectId || undefined,
@@ -408,6 +493,7 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
   const launchingPentagi = sendState === 'pentagi_scan';
   const latestPentagi = new Map(messages.flatMap((entry, index) => entry.pentagi_launch ? [[entry.pentagi_launch.id, index] as const] : []));
   const latestArtex = [...messages].reverse().find(entry => entry.artex_task)?.artex_task;
+  const latestNative = [...messages].reverse().find(entry => entry.pentest_flow)?.pentest_flow;
   return <div className={`chat-shell ${historyOpen ? 'show-chat-history' : ''} ${historyCollapsed ? 'history-collapsed' : ''}`} onKeyDown={event => { if (event.key === 'Escape' && historyOpen) { event.preventDefault(); closeHistory(); } }}>
     {historyOpen && <button className="chat-history-backdrop" type="button" aria-label="Close chat history overlay" tabIndex={-1} onClick={closeHistory}/>}
     <aside id="chat-history" className="chat-side" aria-label="Saved conversations">
@@ -431,15 +517,21 @@ export default function Chat({ navigate, offline=false, projectId, projectName, 
         {!messages.length && !sending ? <div className="conversation-welcome"><div className="conversation-welcome-icon"><Sparkles size={28}/></div><h2>What should I do?</h2><p>Describe your goal. I’ll collect the setup and permissions, run the supported steps, and report back here. You can stop work at any time.</p><div className="conversation-starters">
           {['Audit my authorized website', 'Show PentAGI flow history', 'Control an app on my computer', 'Run app checks', 'Check my knowledge base', 'Study a course I upload'].map(prompt => <button key={prompt} onClick={() => {setText(prompt);}}>{prompt}</button>)}
         </div></div> : <div className="conversation-transcript">
-          {messages.map((entry, i) => entry.pending ? null : <article className={`conversation-message ${entry.role}`} data-prompt-index={entry.role==='user'?i:undefined} key={i}><div className="conversation-content"><span className="conversation-author">{entry.role === 'user' ? 'You' : 'Assistant'}</span><div className="conversation-text"><ChatContent content={entry.content}/>{!!entry.pentagi_flows?.length && <PentagiFlowList flows={entry.pentagi_flows}/>} {session && entry.pentagi_launch && latestPentagi.get(entry.pentagi_launch.id) === i && <PentagiChatScan key={entry.pentagi_launch.id + entry.pentagi_launch.updated_at} sessionId={session.id} initial={entry.pentagi_launch} stopped={stopped}/>}</div>{!!entry.citations?.length && <div className="conversation-citations">{entry.citations.map((cite,j)=>/^https?:\/\//i.test(cite.url||'')?<a key={j} href={cite.url} target="_blank" rel="noreferrer">[{j+1}] {cite.title}</a>:<span key={j}>[{j+1}] {cite.title}{cite.source_id?` · ${cite.source_id}`:''}</span>)}</div>}</div></article>)}
+          {messages.map((entry, i) => entry.pending ? null : <article className={`conversation-message ${entry.role}`} data-prompt-index={entry.role==='user'?i:undefined} key={entry.id || i}><div className="conversation-content"><span className="conversation-author">{entry.role === 'user' ? 'You' : entry.source === 'website_qa' ? 'Website QA' : ['artex_report', 'pentest_report'].includes(entry.source || '') ? 'Assessment report' : 'Assistant'}</span><div className="conversation-text"><ChatContent content={entry.content}/>{entry.artex_report && <Button icon={Download} disabled={!!downloadingReport} onClick={() => void downloadReport(entry.artex_report!.delivery_id)}>{downloadingReport === entry.artex_report.delivery_id ? 'Downloading report…' : 'Download assessment report'}</Button>}{!!entry.pentagi_flows?.length && <PentagiFlowList flows={entry.pentagi_flows}/>} {session && entry.pentagi_launch && latestPentagi.get(entry.pentagi_launch.id) === i && <PentagiChatScan key={entry.pentagi_launch.id + entry.pentagi_launch.updated_at} sessionId={session.id} initial={entry.pentagi_launch} stopped={stopped}/>}</div>{!!entry.citations?.length && <div className="conversation-citations">{entry.citations.map((cite,j)=>/^https?:\/\//i.test(cite.url||'')?<a key={j} href={cite.url} target="_blank" rel="noreferrer">[{j+1}] {cite.title}</a>:<span key={j}>[{j+1}] {cite.title}{cite.source_id?` · ${cite.source_id}`:''}</span>)}</div>}</div></article>)}
         </div>}
         {session?.mapping_id && <MappingChatActivity controller={mapping}/>}
         {latestArtex && <ArtexChatTask key={latestArtex.id} initial={latestArtex} stopped={stopped} onOpen={() => navigate('ARTEX')}/>}
+        {latestNative && session && <NativePentestTask key={latestNative.id + ':' + latestNative.attempt} initial={latestNative} sessionId={session.id}/>}
         {taskId && !session?.harness_id && !session?.mapping_id && !messages.some(m=>(m as any).run_id===taskId) && <TaskActivity key={taskId} taskId={taskId} onOpenTasks={()=>navigate('Team')}/>}
         {(sending||working)&&<div className="chat-working" role="status"><LoaderCircle size={14} className="spin"/><span>{readingPentagi ? 'Reading PentAGI flow history…' : launchingPentagi ? 'Launching PentAGI scan…' : harness?.background===false?'Working…':'Working in background…'}</span>{((!readingPentagi && !launchingPentagi) || working) && <button type="button" className="chat-tool-btn" aria-label="Stop task" onClick={()=>void stopTask()}><Square size={14}/></button>}</div>}
         {trackingError&&<p role="status">{trackingError}</p>}
+        {reportError&&<p role="status">{reportError}</p>}
         {(harness?.error||activeTask?.error)&&<p role="alert">{harness?.error||activeTask?.error}</p>}
-        {harness&&['cancelled','interrupted','provider_error','crashed','max_turns'].includes(harness.status)&&<button type="button" className="text-button" disabled={stopped} onClick={()=>setHarnessPlan({message:text.trim()||'Continue the previous task from its recorded results.',mode:harness.mode||'task'})}>Continue task</button>}
+        {canContinueTask && (retryWebsiteRequest
+          ? <div className="chat-task-retry">
+            <Button variant="primary" icon={RefreshCw} disabled={!canSubmit} onClick={() => void send(retryWebsiteRequest)}>Retry website QA</Button>
+          </div>
+          : <button type="button" className="text-button" disabled={stopped} onClick={() => setHarnessPlan({message:text.trim() || CONTINUE_TASK,mode:harness.mode || 'task'})}>Continue task</button>)}
         {!session?.harness_id && taskIds.length > 1 && <div className="saved-task-picker"><label htmlFor="saved-task">Saved work</label><select id="saved-task" value={taskId} onChange={event => setTaskId(event.target.value)}>{taskIds.map((id, index) => <option key={id} value={id}>Task {index + 1}{id === session?.task_id ? ' (latest)' : ''}</option>)}</select></div>}
         {setup&&<ChatTaskSetup plan={setup} projectId={projectId} sessionId={session?.id} stopped={stopped} onCancel={()=>setSetup(null)} onStarted={async saved=>{setSetup(null);setText('');setAttached([]);setSession(saved as Session);await refreshHistory();}} selectProject={selectProject}/>}
         {harness?.mode==='game'&&session?.harness_id&&<GameRuntimeActivity harnessId={session.harness_id} executionMode={harness.execution_mode} stopped={stopped} />}
