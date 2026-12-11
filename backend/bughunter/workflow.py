@@ -229,6 +229,18 @@ def _validate_spec(spec: dict) -> None:
         for dep in node.get("depends_on", []):
             if dep not in ids:
                 raise ValueError(f"unknown dep: {dep}")
+    # A workflow must be a DAG; reject dependency cycles (Kahn's algorithm).
+    pending = {node["id"]: set(node.get("depends_on", [])) for node in spec["nodes"]}
+    while True:
+        ready = [nid for nid, deps in pending.items() if not deps]
+        if not ready:
+            break
+        for nid in ready:
+            del pending[nid]
+        for deps in pending.values():
+            deps.difference_update(ready)
+    if pending:
+        raise ValueError(f"workflow has a dependency cycle: {sorted(pending)}")
 
 
 def _predicate_ok(when: str | None, state: dict) -> bool:
