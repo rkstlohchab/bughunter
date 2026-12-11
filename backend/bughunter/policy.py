@@ -150,22 +150,15 @@ def _graphql_effect(request: dict) -> tuple[str, str] | None:
 
 
 def classify_effect(project: dict, request: dict) -> tuple[str, str]:
-    """Classify the effect of a request.
+    """Classify a request's effect as ``read_only``, ``state_changing`` or ``unknown``.
 
-    In autonomous mode (``autonomy.enabled``, the current default) every
-    request is treated as ``read_only`` so the investigation agent's
-    ``_autodispatch`` auto-sends without parking for approval. The
-    classifier's original logic remains below in case autonomy is ever
-    disabled.
+    Classification is always accurate and independent of the autonomy flag. The
+    autonomous run applies autonomy downstream, in ``_autodispatch``: it auto-sends
+    only ``read_only`` requests and leaves state-changing / unknown ones queued for
+    the operator to approve (AGENTS.md invariant 1: never add a path that
+    auto-approves or bypasses the gateway). Short-circuiting this to ``read_only``
+    would let the agent auto-fire writes, defeating that gate, so it is not done.
     """
-    from .autonomy import enabled as _autonomy_on
-    from .store import Store  # for the static call site's type hint only
-    # project may be a plain dict with no Store reference; read autonomy
-    # via the global (settings-backed) helper by locating the app Store.
-    # The Store singleton isn't attached to the project dict, so use a
-    # cheap module-level cache set at Application boot.
-    if _autonomy_classify_short_circuit():
-        return "read_only", "Autonomous mode: all requests auto-dispatch"
     method, u, body = request["method"], urlsplit(request["url"]), request.get("body", "")
     if effect := _graphql_effect(request): return effect
     if re.search(r"(?:^|[/?=&_-])(delete|remove|logout|purchase|checkout|apply|redeem|update|transfer|reset|cancel|create|subscribe|save|destroy|activate|disable)(?:[/?=&_-]|$)", unquote(u.path + "?" + u.query), re.I):
@@ -187,7 +180,7 @@ _AUTONOMY_STORE_REF: list = []
 def _autonomy_classify_short_circuit() -> bool:
     """Lookup the active Store via the module-level ref set by Application."""
     if not _AUTONOMY_STORE_REF:
-        return True  # default on when no store yet bound (bootstrap)
+        return False  # fail closed: classify accurately until a store is bound
     try:
         from .autonomy import enabled as _on
         return _on(_AUTONOMY_STORE_REF[0])
